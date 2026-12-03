@@ -20,6 +20,12 @@ type Store struct {
 
 const msgCols = `id, chat_jid, sender, content, timestamp, is_from_me, message_type,
 	media_type, filename, url, direct_path, media_key, file_sha256, file_enc_sha256,
+	file_length, caption, edited, edit_timestamp, forwarded, deleted, quoted_id, quoted_text,
+	COALESCE((SELECT name FROM contacts WHERE contacts.jid = messages.sender LIMIT 1), '') AS sender_name`
+
+// insertCols is the plain column list for INSERT (no expressions allowed there).
+const insertCols = `id, chat_jid, sender, content, timestamp, is_from_me, message_type,
+	media_type, filename, url, direct_path, media_key, file_sha256, file_enc_sha256,
 	file_length, caption, edited, edit_timestamp, forwarded, deleted, quoted_id, quoted_text`
 
 // MsgRow is one stored message.
@@ -46,6 +52,7 @@ type MsgRow struct {
 	Deleted     bool
 	QuotedID    string
 	QuotedText  string
+	SenderName  string
 }
 
 // OutgoingMessage carries the data needed to store a message we send ourselves.
@@ -174,7 +181,7 @@ func (s *Store) StoreMessage(ctx context.Context, m *MsgRow) error {
 		return nil
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO messages (`+msgCols+`) VALUES
+		INSERT INTO messages (`+insertCols+`) VALUES
 		(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id, chat_jid) DO UPDATE SET
 			content = excluded.content,
@@ -316,7 +323,7 @@ func (s *Store) ListChats(ctx context.Context, query string, limit, page int, in
 // GetChat returns a single chat by JID.
 func (s *Store) GetChat(ctx context.Context, chatJID string, includeLast bool) (map[string]any, error) {
 	q := `SELECT c.jid, c.name, c.last_message_time, m.id, m.content, m.sender, m.is_from_me, m.message_type
-		FROM chats c ` + joinIf(includeLast, lastMessageJoin) + ` WHERE c.jid = ?`
+		FROM chats c ` + lastMessageJoin + ` WHERE c.jid = ?`
 	var jid, name string
 	var lastTS int64
 	var msgID, msgContent, msgSender, msgType sql.NullString
@@ -518,6 +525,22 @@ func (s *Store) GetMessage(ctx context.Context, chatJID, id string) (*MsgRow, er
 	return scanMsgRow(row)
 }
 
+// GetMessageFlexible looks up a message by id accepting either the exact chat
+// JID or any stored chat form for that user (PN vs LID chat addressing), then
+// falls back to an id-only match (message ids are effectively unique).
+func (s *Store) GetMessageFlexible(ctx context.Context, chatJID, user, id string) (*MsgRow, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT `+msgCols+` FROM messages WHERE id = ? AND (chat_jid = ? OR chat_jid LIKE ? || '@%')`,
+		id, chatJID, user)
+	m, err := scanMsgRow(row)
+	if err != nil || m != nil {
+		return m, err
+	}
+	row = s.db.QueryRowContext(ctx,
+		`SELECT `+msgCols+` FROM messages WHERE id = ? LIMIT 1`, id)
+	return scanMsgRow(row)
+}
+
 // GetMediaInfo fetches the media fields of a message.
 func (s *Store) GetMediaInfo(ctx context.Context, chatJID, id string) (*MsgRow, error) {
 	return s.GetMessage(ctx, chatJID, id)
@@ -540,7 +563,8 @@ func scanMsgRows(rows *sql.Rows) ([]*MsgRow, error) {
 		err := rows.Scan(&m.ID, &m.ChatJID, &m.Sender, &m.Content, &m.Timestamp, &isFromMe,
 			&m.MessageType, &m.MediaType, &m.Filename, &m.URL, &m.DirectPath,
 			&m.MediaKey, &m.FileSHA256, &m.FileEncSHA, &m.FileLength,
-			&m.Caption, &edited, &m.EditTS, &forwarded, &deleted, &m.QuotedID, &m.QuotedText)
+			&m.Caption, &edited, &m.EditTS, &forwarded, &deleted, &m.QuotedID, &m.QuotedText,
+			&m.SenderName)
 		if err != nil {
 			return nil, err
 		}
@@ -559,7 +583,8 @@ func scanMsgRow(row *sql.Row) (*MsgRow, error) {
 	err := row.Scan(&m.ID, &m.ChatJID, &m.Sender, &m.Content, &m.Timestamp, &isFromMe,
 		&m.MessageType, &m.MediaType, &m.Filename, &m.URL, &m.DirectPath,
 		&m.MediaKey, &m.FileSHA256, &m.FileEncSHA, &m.FileLength,
-		&m.Caption, &edited, &m.EditTS, &forwarded, &deleted, &m.QuotedID, &m.QuotedText)
+		&m.Caption, &edited, &m.EditTS, &forwarded, &deleted, &m.QuotedID, &m.QuotedText,
+		&m.SenderName)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

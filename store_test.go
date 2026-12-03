@@ -216,3 +216,23 @@ func TestSanitizeFTS(t *testing.T) {
 		t.Fatalf("sanitizeFTS = %q, want %q", got, want)
 	}
 }
+
+// TestSenderNameJoin verifies sender display names come from the contacts
+// table without extra per-message lookups.
+func TestSenderNameJoin(t *testing.T) {
+	s := testStore(t)
+	seedMessages(t, s)
+	rows, err := s.ListMessages(context.Background(), "", "", "", "12039@g.us", "", 20, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 message, got %d", len(rows))
+	}
+	if rows[0].SenderName != "Budi" {
+		t.Fatalf("sender_name = %q, want Budi", rows[0].SenderName)
+	}
+	if m, _ := s.GetMessage(context.Background(), "12039@g.us", "g1"); m.SenderName != "Budi" {
+		t.Fatalf("GetMessage sender_name = %q", m.SenderName)
+	}
+}

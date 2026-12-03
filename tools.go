@@ -9,9 +9,11 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.mau.fi/whatsmeow/types"
 )
 
 // RegisterTools registers all WhatsApp MCP tools.
@@ -57,6 +59,16 @@ func (h *Handler) RegisterTools(server *mcp.Server) {
 	}, h.toolGetMessageContext)
 
 	mcp.AddTool(server, &mcp.Tool{
+		Name:        "get_group_info",
+		Description: "Get group metadata: name, topic, admins and participants.",
+	}, h.toolGetGroupInfo)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "mark_read",
+		Description: "Send read receipts for messages in a chat (the normal app behavior).",
+	}, h.toolMarkRead)
+
+	mcp.AddTool(server, &mcp.Tool{
 		Name:        "send_message",
 		Description: "Send a WhatsApp text message to a person or group. Recipient is a phone number (country code, no +) or a JID.",
 	}, h.toolSendMessage)
@@ -72,6 +84,11 @@ func (h *Handler) RegisterTools(server *mcp.Server) {
 	}, h.toolSendAudioMessage)
 
 	mcp.AddTool(server, &mcp.Tool{
+		Name:        "react_message",
+		Description: "React to a WhatsApp message with an emoji (sends the same way a phone does).",
+	}, h.toolReactMessage)
+
+	mcp.AddTool(server, &mcp.Tool{
 		Name:        "download_media",
 		Description: "Download the media of a WhatsApp message and return the local file path.",
 	}, h.toolDownloadMedia)
@@ -85,6 +102,11 @@ func (h *Handler) RegisterTools(server *mcp.Server) {
 		Name:        "delete_message",
 		Description: "Delete (revoke) a WhatsApp message: own messages always; others' messages when admin.",
 	}, h.toolDeleteMessage)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "screenshot",
+		Description: "Render a WhatsApp-style PNG snapshot from the local database: the chat list, or the message thread of one chat (like open-wa screenshots, but headless).",
+	}, h.toolScreenshot)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "transcribe_audio",
@@ -146,8 +168,30 @@ type messageContextIn struct {
 }
 
 type sendMessageIn struct {
-	Recipient string `json:"recipient" jsonschema:"phone number (country code, no +) or JID"`
-	Message   string `json:"message" jsonschema:"the text to send"`
+	Recipient string   `json:"recipient" jsonschema:"phone number (country code, no +) or JID"`
+	Message   string   `json:"message" jsonschema:"the text to send"`
+	ReplyTo   string   `json:"reply_to,omitempty" jsonschema:"message ID to quote/reply to (must exist locally)"`
+	Mentions  []string `json:"mentions,omitempty" jsonschema:"JIDs or phone numbers to mention (@mention in the text yourself)"`
+}
+
+type reactMessageIn struct {
+	ChatJID   string `json:"chat_jid" jsonschema:"the chat JID containing the message"`
+	MessageID string `json:"message_id" jsonschema:"the ID of the message to react to"`
+	Emoji     string `json:"emoji" jsonschema:"a single emoji (send empty string to remove a reaction)"`
+}
+
+type groupInfoIn struct {
+	GroupJID string `json:"group_jid" jsonschema:"the group JID (…@g.us) or bare group id"`
+}
+
+type markReadIn struct {
+	ChatJID    string   `json:"chat_jid" jsonschema:"the chat JID"`
+	MessageIDs []string `json:"message_ids" jsonschema:"incoming message IDs to mark read (max 50)"`
+}
+
+type screenshotIn struct {
+	ChatJID string `json:"chat_jid,omitempty" jsonschema:"omit for the chat list; set to render that chat's message thread"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"rows/messages to render (default 12, max 30)"`
 }
 
 type sendFileIn struct {
@@ -217,7 +261,19 @@ func (h *Handler) guarded(recipientUser string) string {
 	if !h.cfg.allowed(recipientUser) {
 		return "recipient not allowed by MCP_WHATSAPP_ALLOWLIST"
 	}
+	if !h.claimSendSlot() {
+		limit := h.cfg.MaxSendsPerMinute
+		if limit == 0 {
+			limit = 20
+		}
+		return fmt.Sprintf("send rate limit exceeded (MCP_WHATSAPP_MAX_SENDS_PER_MINUTE=%d); anti-ban guardrail", limit)
+	}
 	return ""
+}
+
+// chatBlocked reports whether a chat is hidden by the read-side allowlist.
+func (h *Handler) chatBlocked(chatJID string) bool {
+	return !h.cfg.chatAllowed(chatJID)
 }
 
 // msgToMap renders a message row for tool output.
@@ -227,6 +283,7 @@ func msgToMap(m *MsgRow) map[string]any {
 		"chat_jid":     m.ChatJID,
 		"timestamp":    isoTime(m.Timestamp),
 		"sender":       m.Sender,
+		"sender_name":  m.SenderName,
 		"is_from_me":   m.IsFromMe,
 		"message_type": m.MessageType,
 		"content":      m.Content,
@@ -274,10 +331,20 @@ func (h *Handler) toolSearchContacts(ctx context.Context, req *mcp.CallToolReque
 }
 
 func (h *Handler) toolListMessages(ctx context.Context, req *mcp.CallToolRequest, in listMessagesIn) (*mcp.CallToolResult, any, error) {
+	if in.ChatJID != "" && h.chatBlocked(in.ChatJID) {
+		return fail("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
+	}
 	rows, err := h.store.ListMessages(ctx, in.After, in.Before, in.Sender, in.ChatJID, in.Query, in.Limit, in.Page)
 	if err != nil {
 		return fail("%v", err)
 	}
+	filtered := rows[:0]
+	for _, m := range rows {
+		if !h.chatBlocked(m.ChatJID) {
+			filtered = append(filtered, m)
+		}
+	}
+	rows = filtered
 
 	includeContext := in.IncludeContext == nil || *in.IncludeContext
 	if !includeContext || len(rows) == 0 {
@@ -324,6 +391,13 @@ func (h *Handler) toolListChats(ctx context.Context, req *mcp.CallToolRequest, i
 	if err != nil {
 		return fail("database error: %v", err)
 	}
+	filtered := chats[:0]
+	for _, c := range chats {
+		if jid, ok := c["jid"].(string); ok && !h.chatBlocked(jid) {
+			filtered = append(filtered, c)
+		}
+	}
+	chats = filtered
 	if chats == nil {
 		chats = []map[string]any{}
 	}
@@ -331,6 +405,9 @@ func (h *Handler) toolListChats(ctx context.Context, req *mcp.CallToolRequest, i
 }
 
 func (h *Handler) toolGetChat(ctx context.Context, req *mcp.CallToolRequest, in getChatIn) (*mcp.CallToolResult, any, error) {
+	if h.chatBlocked(in.ChatJID) {
+		return fail("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
+	}
 	chat, err := h.store.GetChat(ctx, in.ChatJID, in.IncludeLastMessage == nil || *in.IncludeLastMessage)
 	if err != nil {
 		return fail("database error: %v", err)
@@ -384,6 +461,13 @@ func (h *Handler) toolGetLastInteraction(ctx context.Context, req *mcp.CallToolR
 	if in.JID == "" {
 		return fail("jid is required")
 	}
+	chatGuess := in.JID
+	if !strings.Contains(in.JID, "@") {
+		chatGuess = in.JID + "@s.whatsapp.net"
+	}
+	if h.chatBlocked(chatGuess) {
+		return fail("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
+	}
 	msg, err := h.store.GetLastInteraction(ctx, in.JID)
 	if err != nil {
 		return fail("database error: %v", err)
@@ -394,9 +478,191 @@ func (h *Handler) toolGetLastInteraction(ctx context.Context, req *mcp.CallToolR
 	return ok(msgToMap(msg))
 }
 
+// toolGetGroupInfo returns group metadata; a plain server query with no
+// side effects.
+func (h *Handler) toolGetGroupInfo(ctx context.Context, req *mcp.CallToolRequest, in groupInfoIn) (*mcp.CallToolResult, any, error) {
+	if in.GroupJID == "" {
+		return fail("group_jid is required")
+	}
+	jidStr := in.GroupJID
+	if !strings.Contains(jidStr, "@") {
+		jidStr += "@g.us"
+	}
+	j, err := types.ParseJID(jidStr)
+	if err != nil {
+		return fail("invalid group JID: %v", err)
+	}
+	if h.chatBlocked(j.String()) {
+		return fail("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
+	}
+	if h.client == nil || !h.client.IsConnected() {
+		return fail("not connected to WhatsApp; pair first with `mcp-whatsapp pair`")
+	}
+	info, err := h.client.GetGroupInfo(ctx, j)
+	if err != nil {
+		return fail("failed to get group info: %v", err)
+	}
+	participants := make([]map[string]any, 0, len(info.Participants))
+	for _, p := range info.Participants {
+		pjid := p.JID.ToNonAD().String()
+		participants = append(participants, map[string]any{
+			"jid":            pjid,
+			"name":           h.senderName(ctx, pjid, ""),
+			"is_admin":       p.IsAdmin,
+			"is_super_admin": p.IsSuperAdmin,
+		})
+	}
+	return ok(map[string]any{
+		"jid":               info.JID.String(),
+		"name":              info.Name,
+		"topic":             info.Topic,
+		"announce":          info.IsAnnounce,
+		"ephemeral":         info.IsEphemeral,
+		"participant_count": len(info.Participants),
+		"participants":      participants,
+	})
+}
+
+// toolMarkRead sends normal read receipts; native app behavior, no ban risk.
+func (h *Handler) toolMarkRead(ctx context.Context, req *mcp.CallToolRequest, in markReadIn) (*mcp.CallToolResult, any, error) {
+	if in.ChatJID == "" || len(in.MessageIDs) == 0 {
+		return fail("chat_jid and message_ids are required")
+	}
+	if h.chatBlocked(in.ChatJID) {
+		return fail("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
+	}
+	if h.client == nil || !h.client.IsConnected() {
+		return fail("not connected to WhatsApp; pair first with `mcp-whatsapp pair`")
+	}
+	if len(in.MessageIDs) > 50 {
+		in.MessageIDs = in.MessageIDs[:50]
+	}
+	chat, err := types.ParseJID(in.ChatJID)
+	if err != nil {
+		return fail("invalid chat JID: %v", err)
+	}
+	user := jidUserPart(in.ChatJID)
+	bySender := map[string][]types.MessageID{}
+	marked, missing := 0, []string{}
+	for _, id := range in.MessageIDs {
+		msg, err := h.store.GetMessageFlexible(ctx, in.ChatJID, user, id)
+		if err != nil {
+			return fail("database error: %v", err)
+		}
+		if msg == nil || msg.IsFromMe {
+			missing = append(missing, id)
+			continue
+		}
+		bySender[msg.Sender] = append(bySender[msg.Sender], id)
+		marked++
+	}
+	receipts := map[string]int{}
+	for senderStr, ids := range bySender {
+		sender, err := types.ParseJID(senderStr)
+		if err != nil {
+			continue
+		}
+		if err := h.client.MarkRead(ctx, ids, time.Now(), chat, sender); err != nil {
+			return fail("failed to send receipt: %v", err)
+		}
+		receipts[senderStr] = len(ids)
+	}
+	return ok(map[string]any{"message": fmt.Sprintf("marked %d message(s) read", marked), "receipts": receipts, "skipped": missing})
+}
+
+// toolReactMessage sends a reaction the same way a phone does.
+func (h *Handler) toolReactMessage(ctx context.Context, req *mcp.CallToolRequest, in reactMessageIn) (*mcp.CallToolResult, any, error) {
+	if in.ChatJID == "" || in.MessageID == "" {
+		return fail("chat_jid and message_id are required")
+	}
+	if emoji := []rune(in.Emoji); len(emoji) > 12 {
+		return fail("emoji must be a short reaction (or empty to remove)")
+	}
+	if h.chatBlocked(in.ChatJID) {
+		return fail("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
+	}
+	j, err := types.ParseJID(in.ChatJID)
+	if err != nil {
+		return fail("invalid chat JID: %v", err)
+	}
+	if guard := h.guarded(j.User); guard != "" {
+		return fail("%s", guard)
+	}
+	msg, err := h.store.GetMessageFlexible(ctx, in.ChatJID, j.User, in.MessageID)
+	if err != nil {
+		return fail("database error: %v", err)
+	}
+	if msg == nil {
+		return fail("message %s not found locally (list the chat first)", in.MessageID)
+	}
+	sender, err := types.ParseJID(msg.Sender)
+	if err != nil {
+		return fail("cannot resolve message author: %v", err)
+	}
+	resp, err := h.client.SendMessage(ctx, j, h.client.BuildReaction(j, sender, in.MessageID, in.Emoji))
+	if err != nil {
+		return fail("failed to send reaction: %v", err)
+	}
+	action := "reacted"
+	if in.Emoji == "" {
+		action = "removed reaction on"
+	}
+	row, err := h.storeOutgoing(resp, "Reacted with "+in.Emoji, "reaction", "", "", in.MessageID)
+	if err != nil {
+		return fail("%v", err)
+	}
+	return ok(map[string]any{"message": action, "message_id": row.ID, "chat_jid": row.ChatJID})
+}
+
+// toolScreenshot renders a WhatsApp-style PNG of the chat list or one chat's
+// thread, entirely from the local database (works without a connection).
+func (h *Handler) toolScreenshot(ctx context.Context, req *mcp.CallToolRequest, in screenshotIn) (*mcp.CallToolResult, any, error) {
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 12
+	}
+	if limit > 30 {
+		limit = 30
+	}
+	own := ""
+	connected := false
+	if h.client != nil {
+		connected = h.client.IsConnected()
+		own = h.ownJID().User
+	}
+
+	if in.ChatJID == "" {
+		path, err := renderChatList(h.cfg, h.store, connected, own, limit)
+		if err != nil {
+			return fail("failed to render snapshot: %v", err)
+		}
+		return ok(map[string]any{"message": "chat-list snapshot rendered; open or read the file to view it", "file_path": path, "kind": "chatlist"})
+	}
+	if h.chatBlocked(in.ChatJID) {
+		return fail("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
+	}
+	// Only render chats we actually know.
+	chat, err := h.store.GetChat(ctx, in.ChatJID, false)
+	if err != nil {
+		return fail("database error: %v", err)
+	}
+	if chat == nil {
+		return fail("chat %s not found locally", in.ChatJID)
+	}
+	path, err := renderThread(h.cfg, h.store, in.ChatJID, limit)
+	if err != nil {
+		return fail("failed to render snapshot: %v", err)
+	}
+	return ok(map[string]any{"message": "thread snapshot rendered; open or read the file to view it", "file_path": path, "kind": "thread", "chat_jid": in.ChatJID})
+}
+
+// toolGetMessageContext returns messages immediately around a specific message.
 func (h *Handler) toolGetMessageContext(ctx context.Context, req *mcp.CallToolRequest, in messageContextIn) (*mcp.CallToolResult, any, error) {
 	if in.MessageID == "" || in.ChatJID == "" {
 		return fail("message_id and chat_jid are required")
+	}
+	if h.chatBlocked(in.ChatJID) {
+		return fail("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
 	}
 	target, err := h.store.GetMessage(ctx, in.ChatJID, in.MessageID)
 	if err != nil {
@@ -437,7 +703,17 @@ func (h *Handler) toolSendMessage(ctx context.Context, req *mcp.CallToolRequest,
 	if guard := h.guarded(j.User); guard != "" {
 		return fail("%s", guard)
 	}
-	row, err := h.sendText(ctx, j, in.Message)
+	var reply *MsgRow
+	if in.ReplyTo != "" {
+		reply, err = h.store.GetMessageFlexible(ctx, j.String(), j.User, in.ReplyTo)
+		if err != nil {
+			return fail("database error: %v", err)
+		}
+		if reply == nil {
+			return fail("reply target %s not found locally (list the chat first)", in.ReplyTo)
+		}
+	}
+	row, err := h.sendText(ctx, j, in.Message, reply, in.Mentions)
 	if err != nil {
 		return fail("failed to send message: %v", err)
 	}
@@ -484,6 +760,9 @@ func (h *Handler) toolDownloadMedia(ctx context.Context, req *mcp.CallToolReques
 	if in.MessageID == "" || in.ChatJID == "" {
 		return fail("message_id and chat_jid are required")
 	}
+	if h.chatBlocked(in.ChatJID) {
+		return fail("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
+	}
 	path, mediaType, filename, err := h.downloadMedia(ctx, in.ChatJID, in.MessageID)
 	if err != nil {
 		return fail("%v", err)
@@ -525,6 +804,9 @@ func (h *Handler) toolDeleteMessage(ctx context.Context, req *mcp.CallToolReques
 func (h *Handler) toolTranscribeAudio(ctx context.Context, req *mcp.CallToolRequest, in transcribeIn) (*mcp.CallToolResult, any, error) {
 	if in.MessageID == "" || in.ChatJID == "" {
 		return fail("message_id and chat_jid are required")
+	}
+	if h.chatBlocked(in.ChatJID) {
+		return fail("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
 	}
 	if h.cfg.TranscribeURL == "" {
 		return fail("transcription not configured: set MCP_WHATSAPP_TRANSCRIBE_URL and MCP_WHATSAPP_TRANSCRIBE_KEY (OpenAI-compatible endpoint)")

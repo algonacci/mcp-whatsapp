@@ -1,9 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	whatsmeow "go.mau.fi/whatsmeow"
 	waCommon "go.mau.fi/whatsmeow/proto/waCommon"
@@ -19,6 +24,36 @@ type Handler struct {
 	store  *Store
 	cfg    Config
 	log    waLog.Logger
+
+	sendMu    sync.Mutex
+	sendTimes []time.Time // rolling window for the send rate limit
+}
+
+// claimSendSlot atomically enforces the per-minute send budget: tool handlers
+// run concurrently, so checking and recording must be one operation.
+func (h *Handler) claimSendSlot() bool {
+	limit := h.cfg.MaxSendsPerMinute
+	if limit < 0 {
+		return true
+	}
+	if limit == 0 {
+		limit = 20
+	}
+	now := time.Now()
+	h.sendMu.Lock()
+	defer h.sendMu.Unlock()
+	kept := h.sendTimes[:0]
+	for _, t := range h.sendTimes {
+		if now.Sub(t) < time.Minute {
+			kept = append(kept, t)
+		}
+	}
+	h.sendTimes = kept
+	if len(h.sendTimes) >= limit {
+		return false
+	}
+	h.sendTimes = append(h.sendTimes, now)
+	return true
 }
 
 // extracted holds the normalized data of one WhatsApp message.
@@ -151,11 +186,49 @@ func (h *Handler) handleMessage(evt *events.Message) {
 		return
 	}
 
+	// Optional post-store hooks: auto-download attachments, webhook dispatch.
+	if h.cfg.AutoMedia && ex.hasMedia {
+		go func(chatJID, msgID string) {
+			if _, _, _, err := h.downloadMedia(context.Background(), chatJID, msgID); err != nil {
+				h.log.Debugf("auto media %s: %v", msgID, err)
+			}
+		}(chatJID, info.ID)
+	}
+	if h.cfg.WebhookURL != "" {
+		go h.notifyWebhook(row)
+	}
+
 	direction := "←"
 	if info.IsFromMe {
 		direction = "→"
 	}
 	h.log.Infof("%s %s %s: %s", info.Timestamp.Format("2006-01-02 15:04:05"), direction, chatJID, preview(ex.content, ex.caption))
+}
+
+// notifyWebhook POSTs a stored message to the configured webhook URL. Failures
+// are logged and never block message handling.
+func (h *Handler) notifyWebhook(row *MsgRow) {
+	payload, err := json.Marshal(map[string]any{
+		"event":       "message",
+		"id":          row.ID,
+		"chat_jid":    row.ChatJID,
+		"sender":      row.Sender,
+		"sender_name": row.SenderName,
+		"content":     row.Content,
+		"caption":     row.Caption,
+		"media_type":  row.MediaType,
+		"is_from_me":  row.IsFromMe,
+		"timestamp":   isoTime(row.Timestamp),
+	})
+	if err != nil {
+		return
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Post(h.cfg.WebhookURL, "application/json", bytes.NewReader(payload))
+	if err != nil {
+		h.log.Debugf("webhook: %v", err)
+		return
+	}
+	resp.Body.Close()
 }
 
 // handleHistorySync stores historical conversations (runs after first pairing
