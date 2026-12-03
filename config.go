@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -11,6 +12,20 @@ type Config struct {
 	StoreDir  string          // SQLite + media directory
 	ReadOnly  bool            // hides send/edit/delete tools
 	Allowlist map[string]bool // recipient JID users allowed for sending; empty = allow all
+
+	// ChatAllowlist restricts which chats are visible to read tools
+	// (user parts); empty = all chats readable.
+	ChatAllowlist map[string]bool
+
+	// AutoMedia downloads attachments to the media dir as messages arrive.
+	AutoMedia bool
+
+	// WebhookURL receives a POST per stored message (optional).
+	WebhookURL string
+
+	// MaxSendsPerMinute caps outgoing actions per rolling minute; 0 = default
+	// (20), negative disables the limit.
+	MaxSendsPerMinute int
 
 	// OpenAI-compatible transcription endpoint (optional).
 	// Example: https://api.groq.com/openai/v1/audio/transcriptions
@@ -28,6 +43,10 @@ func LoadConfig() Config {
 		TranscribeModel: env("MCP_WHATSAPP_TRANSCRIBE_MODEL", "whisper-large-v3"),
 	}
 	cfg.Allowlist = parseAllowlist(os.Getenv("MCP_WHATSAPP_ALLOWLIST"))
+	cfg.ChatAllowlist = parseAllowlist(os.Getenv("MCP_WHATSAPP_CHAT_ALLOWLIST"))
+	cfg.AutoMedia = envIsTrue("MCP_WHATSAPP_AUTO_MEDIA")
+	cfg.WebhookURL = os.Getenv("MCP_WHATSAPP_WEBHOOK_URL")
+	cfg.MaxSendsPerMinute = envInt("MCP_WHATSAPP_MAX_SENDS_PER_MINUTE", 20)
 	return cfg
 }
 
@@ -58,6 +77,24 @@ func envIsTrue(key string) bool {
 		return true
 	}
 	return false
+}
+
+func envInt(key string, def int) int {
+	if v := os.Getenv(key); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+// chatAllowed checks a chat JID against the read-side allowlist. Group and
+// broadcast list ids are their user parts, so they can be allowlisted too.
+func (c Config) chatAllowed(chatJID string) bool {
+	if len(c.ChatAllowlist) == 0 {
+		return true
+	}
+	return c.ChatAllowlist[jidUserPart(chatJID)]
 }
 
 // parseAllowlist accepts a comma-separated list of phone numbers or JIDs and

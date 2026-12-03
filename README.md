@@ -38,9 +38,13 @@ Register in an MCP client:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MCP_WHATSAPP_STORE_DIR` | `store` | Where the SQLite DBs, session keys and downloaded media live |
-| `MCP_WHATSAPP_READONLY` | unset | `1` hides all send/edit/delete tools (prompt-injection mitigation) |
+| `MCP_WHATSAPP_STORE_DIR` | `$XDG_DATA_HOME/mcp-whatsapp/store` | Where the SQLite DBs, session keys and downloaded media live |
+| `MCP_WHATSAPP_READONLY` | unset | `1` hides all send/edit/delete/react tools (prompt-injection mitigation) |
 | `MCP_WHATSAPP_ALLOWLIST` | empty | Comma-separated recipients allowed for sending, e.g. `62812xxx,1203xx@g.us`; empty = allow all |
+| `MCP_WHATSAPP_CHAT_ALLOWLIST` | empty | Comma-separated chats visible to read tools; empty = all chats readable |
+| `MCP_WHATSAPP_MAX_SENDS_PER_MINUTE` | `20` | Rolling-minute cap on outgoing actions (anti-ban guardrail); negative disables |
+| `MCP_WHATSAPP_AUTO_MEDIA` | unset | `1` downloads attachments to the media dir as messages arrive |
+| `MCP_WHATSAPP_WEBHOOK_URL` | unset | POSTs every stored message as JSON to this URL |
 | `MCP_WHATSAPP_TRANSCRIBE_URL` | unset | OpenAI-compatible transcription endpoint for `transcribe_audio` (e.g. Groq `https://api.groq.com/openai/v1/audio/transcriptions`) |
 | `MCP_WHATSAPP_TRANSCRIBE_KEY` | unset | Bearer token for the endpoint above |
 | `MCP_WHATSAPP_TRANSCRIBE_MODEL` | `whisper-large-v3` | Model name sent to the endpoint |
@@ -48,20 +52,30 @@ Register in an MCP client:
 ## Tools
 
 - `search_contacts`: search contacts by name or phone number
-- `list_messages`: filter by chat, sender, date range or full-text query (FTS5), with optional surrounding context
+- `list_messages`: filter by chat, sender, date range or full-text query (FTS5), with optional surrounding context; every message carries resolved `sender_name`
 - `list_chats`: list chats with metadata and last message
 - `get_chat`: chat metadata by JID
 - `get_direct_chat_by_contact`: find the non-group chat for a phone number
 - `get_contact_chats`: direct chat + groups where a contact has spoken
 - `get_last_interaction`: most recent message involving a contact
 - `get_message_context`: messages immediately around one message
-- `send_message`: send text to a phone number or JID
+- `get_group_info`: name, topic, admins and participants of a group
+- `screenshot`: render a WhatsApp-style PNG snapshot — the chat list, or one chat's message thread (headless alternative to browser screenshots)
+- `send_message`: send text to a phone number or JID, optionally quoting (`reply_to`) and mentioning
 - `send_file`: send image/video/audio/document with optional caption (real MIME type + filename; no more `.bin` attachments)
 - `send_audio_message`: send any audio as a playable voice note (Opus conversion via ffmpeg when needed)
+- `react_message`: react to a message with an emoji (like a phone does)
+- `mark_read`: send read receipts for messages in a chat
 - `download_media`: download a message's media and return the local path
 - `edit_message`: edit a sent text message
 - `delete_message`: revoke a message (own always; others' when admin)
 - `transcribe_audio`: download a voice note and transcribe it via the configured API
+
+## Anti-ban notes
+
+- Read tools never touch WhatsApp servers — they answer from the local database.
+- Outgoing actions are capped per minute (`MCP_WHATSAPP_MAX_SENDS_PER_MINUTE`) and logged (`[audit]` lines on stderr); combine with `MCP_WHATSAPP_ALLOWLIST` and `MCP_WHATSAPP_READONLY` to keep automation from looking like bulk messaging.
+- Reactions, replies and read receipts are sent exactly like the official client does.
 
 ## Design notes
 

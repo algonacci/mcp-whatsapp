@@ -31,14 +31,50 @@ func parseRecipient(recipient string) (types.JID, error) {
 	return types.JID{User: s, Server: types.DefaultUserServer}, nil
 }
 
-// sendText sends a plain text message and stores the outgoing row (own sends
-// do not generate receive events).
-func (h *Handler) sendText(ctx context.Context, to types.JID, text string) (*MsgRow, error) {
-	resp, err := h.client.SendMessage(ctx, to, &waE2E.Message{Conversation: proto.String(text)})
+// sendText sends a text message, optionally quoting a stored message and/or
+// mentioning JIDs, and stores the outgoing row (own sends do not generate
+// receive events).
+func (h *Handler) sendText(ctx context.Context, to types.JID, text string, replyTo *MsgRow, mentions []string) (*MsgRow, error) {
+	mentioned := make([]string, 0, len(mentions))
+	for _, m := range mentions {
+		if j, err := parseRecipient(m); err == nil && j.User != "" {
+			mentioned = append(mentioned, j.ToNonAD().String())
+		}
+	}
+
+	msg := &waE2E.Message{}
+	if replyTo != nil || len(mentioned) > 0 {
+		ci := &waE2E.ContextInfo{MentionedJID: mentioned}
+		if replyTo != nil {
+			ci.StanzaID = proto.String(replyTo.ID)
+			ci.Participant = proto.String(replyTo.Sender)
+			ci.QuotedMessage = &waE2E.Message{Conversation: proto.String(truncateRunes(replyTo.Content, 500))}
+		}
+		msg.ExtendedTextMessage = &waE2E.ExtendedTextMessage{Text: proto.String(text), ContextInfo: ci}
+	} else {
+		msg.Conversation = proto.String(text)
+	}
+
+	resp, err := h.client.SendMessage(ctx, to, msg)
 	if err != nil {
 		return nil, err
 	}
-	return h.storeOutgoing(resp, text, "text", "", "")
+	return h.storeOutgoing(resp, text, "text", "", "", quotedIDOf(replyTo))
+}
+
+func truncateRunes(s string, n int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) > n {
+		return string(r[:n])
+	}
+	return string(r)
+}
+
+func quotedIDOf(m *MsgRow) string {
+	if m == nil {
+		return ""
+	}
+	return m.ID
 }
 
 // sendFile uploads and sends an image, video, audio or document. Documents
@@ -120,7 +156,7 @@ func (h *Handler) sendFile(ctx context.Context, to types.JID, path, caption stri
 	case whatsmeow.MediaAudio:
 		storeType = "audio"
 	}
-	return h.storeOutgoing(sendResp, caption, storeType, storeType, base)
+	return h.storeOutgoing(sendResp, caption, storeType, storeType, base, "")
 }
 
 // sendVoiceNote sends any audio file as a playable WhatsApp voice note (PTT).
@@ -179,12 +215,12 @@ func (h *Handler) sendVoiceNote(ctx context.Context, to types.JID, path string) 
 	if err != nil {
 		return nil, err
 	}
-	return h.storeOutgoing(sendResp, "", "audio", "audio", filepath.Base(cleanPath))
+	return h.storeOutgoing(sendResp, "", "audio", "audio", filepath.Base(cleanPath), "")
 }
 
 // storeOutgoing records a message sent by this client (whatsmeow does not emit
-// receive events for its own sends).
-func (h *Handler) storeOutgoing(resp whatsmeow.SendResponse, content, msgType, mediaType, filename string) (*MsgRow, error) {
+// receive events for its own sends) and writes an audit line to stderr.
+func (h *Handler) storeOutgoing(resp whatsmeow.SendResponse, content, msgType, mediaType, filename, quotedID string) (*MsgRow, error) {
 	row := &MsgRow{
 		ID:          resp.ID,
 		ChatJID:     resp.Chat.String(),
@@ -195,6 +231,7 @@ func (h *Handler) storeOutgoing(resp whatsmeow.SendResponse, content, msgType, m
 		MessageType: msgType,
 		MediaType:   mediaType,
 		Filename:    filename,
+		QuotedID:    quotedID,
 	}
 	if content == "" && mediaType == "" {
 		row.MessageType = "text"
@@ -203,6 +240,7 @@ func (h *Handler) storeOutgoing(resp whatsmeow.SendResponse, content, msgType, m
 		return row, fmt.Errorf("sent but failed to record locally: %v", err)
 	}
 	h.store.UpsertChat(context.Background(), row.ChatJID, "", row.Timestamp)
+	h.log.Infof("[audit] sent %s to %s (id %s)", msgType, row.ChatJID, row.ID)
 	return row, nil
 }
 
@@ -215,6 +253,7 @@ func (h *Handler) editMessage(ctx context.Context, chatJID, msgID, newText strin
 	edited := &waE2E.Message{Conversation: proto.String(newText)}
 	_, err = h.client.SendMessage(ctx, to, h.client.BuildEdit(to, msgID, edited))
 	if err == nil {
+		h.log.Infof("[audit] edited %s in %s", msgID, chatJID)
 		h.store.ApplyEdit(ctx, chatJID, msgID, newText, timeNow())
 	}
 	return err
@@ -240,6 +279,7 @@ func (h *Handler) deleteMessage(ctx context.Context, chatJID, msgID string, forM
 	}
 	_, err = h.client.SendMessage(ctx, to, h.client.BuildRevoke(to, sender, msgID))
 	if err == nil {
+		h.log.Infof("[audit] revoked %s in %s (for_me=%v)", msgID, chatJID, forMe)
 		h.store.MarkDeleted(ctx, chatJID, msgID, forMe)
 	}
 	return err
