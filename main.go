@@ -1,0 +1,169 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/mdp/qrterminal/v3"
+	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store/sqlstore"
+)
+
+const version = "0.1.0"
+
+func main() {
+	tightenUmask()
+	cfg := LoadConfig()
+	logf := log.New(os.Stderr, "mcp-whatsapp ", 0)
+
+	args := os.Args[1:]
+	if len(args) > 0 && args[0] == "pair" {
+		pairFlags := flag.NewFlagSet("pair", flag.ExitOnError)
+		phone := pairFlags.String("phone", "", "pair by phone number instead of QR code")
+		pairFlags.Parse(args[1:])
+		if err := runPair(cfg, logf, *phone); err != nil {
+			logf.Fatalf("pairing failed: %v", err)
+		}
+		return
+	}
+	runServe(cfg, logf)
+}
+
+// runServe runs the MCP stdio server; when a WhatsApp session exists the
+// client also connects in the background so messages keep syncing.
+func runServe(cfg Config, logf *log.Logger) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	store, err := OpenStore(cfg.StoreDir)
+	if err != nil {
+		logf.Fatalf("failed to open store: %v", err)
+	}
+	defer store.Close()
+
+	container, err := sessionContainer(ctx, cfg, logf)
+	if err != nil {
+		logf.Fatalf("failed to open session store: %v", err)
+	}
+	device, err := container.GetFirstDevice(ctx)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			logf.Fatalf("failed to load device: %v", err)
+		}
+		device = container.NewDevice()
+	}
+
+	client := whatsmeow.NewClient(device, newStderrLogger("whatsmeow", false))
+	handler := &Handler{client: client, store: store, cfg: cfg, log: newStderrLogger("handler", false)}
+	handler.Register()
+
+	server := mcp.NewServer(&mcp.Implementation{Name: "mcp-whatsapp", Version: version}, nil)
+	handler.RegisterTools(server)
+
+	if client.Store.ID != nil {
+		if err := client.Connect(); err != nil {
+			logf.Printf("failed to connect to WhatsApp (tools needing a live connection will fail): %v", err)
+		} else {
+			logf.Printf("connected to WhatsApp (%s)", client.Store.ID.User)
+		}
+	} else {
+		logf.Printf("not paired yet: run `mcp-whatsapp pair` to link a device; read tools still work")
+	}
+
+	defer client.Disconnect()
+	if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil {
+		logf.Printf("MCP server stopped: %v", err)
+	}
+}
+
+// runPair links a WhatsApp device via QR code or phone-number pairing code,
+// then exits; the MCP server is run normally afterwards.
+func runPair(cfg Config, logf *log.Logger, phone string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	container, err := sessionContainer(ctx, cfg, logf)
+	if err != nil {
+		return fmt.Errorf("failed to open session store: %v", err)
+	}
+	device, err := container.GetFirstDevice(ctx)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("failed to load device: %v", err)
+		}
+		device = container.NewDevice()
+	}
+
+	client := whatsmeow.NewClient(device, newStderrLogger("whatsmeow", false))
+	if client.Store.ID != nil {
+		logf.Printf("already paired as %s; nothing to do", client.Store.ID.User)
+		return nil
+	}
+
+	qrChan, err := client.GetQRChannel(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to prepare QR channel: %v", err)
+	}
+	if err := client.Connect(); err != nil {
+		return fmt.Errorf("failed to connect: %v", err)
+	}
+	defer client.Disconnect()
+
+	if phone != "" {
+		phone = strings.TrimPrefix(phone, "+")
+		// The pairing code is only valid while the QR login websocket is up.
+		first := <-qrChan
+		if first.Event != "code" {
+			return fmt.Errorf("unexpected QR channel event: %s (%v)", first.Event, first.Error)
+		}
+		code, err := client.PairPhone(ctx, phone, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
+		if err != nil {
+			return fmt.Errorf("failed to request pairing code: %v", err)
+		}
+		fmt.Fprintf(os.Stderr, "Enter this pairing code in WhatsApp on your phone:\n  Settings > Linked Devices > Link a Device > Link with phone number instead\n\n  %s\n\n(code expires quickly)\n", code)
+	} else {
+		fmt.Fprintln(os.Stderr, "Scan this QR code with WhatsApp: Settings > Linked Devices > Link a Device")
+	}
+
+	for evt := range qrChan {
+		switch {
+		case evt == whatsmeow.QRChannelSuccess:
+			logf.Printf("paired successfully as %s", client.Store.ID.User)
+			// Give the session a moment to persist.
+			time.Sleep(2 * time.Second)
+			logf.Printf("done: start the MCP server normally now")
+			return nil
+		case evt.Event == "code":
+			if phone == "" {
+				qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stderr)
+				fmt.Fprintln(os.Stderr, "(waiting for scan…)")
+			}
+		case evt.Error != nil:
+			return fmt.Errorf("pairing failed: %v", evt.Error)
+		default:
+			return fmt.Errorf("pairing ended: %s", evt.Event)
+		}
+	}
+	return fmt.Errorf("QR channel closed before pairing completed")
+}
+
+// sessionContainer opens the whatsmeow session database (pure-Go SQLite, so
+// the binary builds and runs without CGO everywhere).
+func sessionContainer(ctx context.Context, cfg Config, logf *log.Logger) (*sqlstore.Container, error) {
+	if err := mkdirPrivate(cfg.StoreDir); err != nil {
+		return nil, err
+	}
+	return sqlstore.New(ctx, "sqlite",
+		"file:"+cfg.StoreDir+"/session.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)",
+		newStderrLogger("database", false))
+}

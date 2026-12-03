@@ -1,0 +1,79 @@
+package main
+
+import (
+	"os"
+	"strings"
+)
+
+// Config holds runtime configuration sourced from the environment.
+type Config struct {
+	StoreDir  string          // SQLite + media directory
+	ReadOnly  bool            // hides send/edit/delete tools
+	Allowlist map[string]bool // recipient JID users allowed for sending; empty = allow all
+
+	// OpenAI-compatible transcription endpoint (optional).
+	// Example: https://api.groq.com/openai/v1/audio/transcriptions
+	TranscribeURL   string
+	TranscribeKey   string
+	TranscribeModel string
+}
+
+func LoadConfig() Config {
+	cfg := Config{
+		StoreDir:        env("MCP_WHATSAPP_STORE_DIR", "store"),
+		ReadOnly:        envIsTrue("MCP_WHATSAPP_READONLY"),
+		TranscribeURL:   os.Getenv("MCP_WHATSAPP_TRANSCRIBE_URL"),
+		TranscribeKey:   os.Getenv("MCP_WHATSAPP_TRANSCRIBE_KEY"),
+		TranscribeModel: env("MCP_WHATSAPP_TRANSCRIBE_MODEL", "whisper-large-v3"),
+	}
+	cfg.Allowlist = parseAllowlist(os.Getenv("MCP_WHATSAPP_ALLOWLIST"))
+	return cfg
+}
+
+func env(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func envIsTrue(key string) bool {
+	switch strings.ToLower(os.Getenv(key)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+// parseAllowlist accepts a comma-separated list of phone numbers or JIDs and
+// normalizes them to JID user parts (the bare number or group id).
+func parseAllowlist(raw string) map[string]bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	out := make(map[string]bool)
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		entry = strings.TrimPrefix(entry, "+")
+		if at := strings.IndexByte(entry, '@'); at > 0 {
+			entry = entry[:at]
+		}
+		entry = strings.TrimSuffix(entry, ":")
+		if entry != "" {
+			out[entry] = true
+		}
+	}
+	return out
+}
+
+// allowed checks a recipient JID user part against the allowlist.
+func (c Config) allowed(recipientUser string) bool {
+	if len(c.Allowlist) == 0 {
+		return true
+	}
+	return c.Allowlist[recipientUser]
+}

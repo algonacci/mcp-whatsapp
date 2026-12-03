@@ -1,2 +1,73 @@
 # mcp-whatsapp
-MCP server to give client the ability to access WhatsApp
+
+MCP server to give client the ability to access WhatsApp.
+
+A single Go binary that speaks both the WhatsApp multi-device protocol ([whatsmeow](https://github.com/tulir/whatsmeow)) and Model Context Protocol over stdio — no REST bridge, no Python sidecar. Message history is stored locally in SQLite (WAL + FTS5); nothing leaves the machine except what WhatsApp itself needs, and the model only sees messages a tool call returns.
+
+## Setup
+
+Prerequisites:
+
+- Go 1.24+ (build) — the build is CGO-free (pure-Go SQLite), so it works anywhere
+- FFmpeg (optional) — only to convert non-Opus audio into playable voice notes
+
+Pair your device:
+
+```bash
+go build -o mcp-whatsapp .
+./mcp-whatsapp pair                 # scan the QR with WhatsApp > Linked Devices
+# or, without scanning:
+./mcp-whatsapp pair --phone +62812xxxxxxx
+```
+
+Session keys and history live in `store/` (mode `0700`, files `0600`). Re-pairing is needed if WhatsApp logs the device out, which typically happens after ~20 days of inactivity.
+
+Register in an MCP client:
+
+```json
+{
+  "mcpServers": {
+    "whatsapp": {
+      "command": "/path/to/mcp-whatsapp"
+    }
+  }
+}
+```
+
+## Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MCP_WHATSAPP_STORE_DIR` | `store` | Where the SQLite DBs, session keys and downloaded media live |
+| `MCP_WHATSAPP_READONLY` | unset | `1` hides all send/edit/delete tools (prompt-injection mitigation) |
+| `MCP_WHATSAPP_ALLOWLIST` | empty | Comma-separated recipients allowed for sending, e.g. `62812xxx,1203xx@g.us`; empty = allow all |
+| `MCP_WHATSAPP_TRANSCRIBE_URL` | unset | OpenAI-compatible transcription endpoint for `transcribe_audio` (e.g. Groq `https://api.groq.com/openai/v1/audio/transcriptions`) |
+| `MCP_WHATSAPP_TRANSCRIBE_KEY` | unset | Bearer token for the endpoint above |
+| `MCP_WHATSAPP_TRANSCRIBE_MODEL` | `whisper-large-v3` | Model name sent to the endpoint |
+
+## Tools
+
+- `search_contacts`: search contacts by name or phone number
+- `list_messages`: filter by chat, sender, date range or full-text query (FTS5), with optional surrounding context
+- `list_chats`: list chats with metadata and last message
+- `get_chat`: chat metadata by JID
+- `get_direct_chat_by_contact`: find the non-group chat for a phone number
+- `get_contact_chats`: direct chat + groups where a contact has spoken
+- `get_last_interaction`: most recent message involving a contact
+- `get_message_context`: messages immediately around one message
+- `send_message`: send text to a phone number or JID
+- `send_file`: send image/video/audio/document with optional caption (real MIME type + filename; no more `.bin` attachments)
+- `send_audio_message`: send any audio as a playable voice note (Opus conversion via ffmpeg when needed)
+- `download_media`: download a message's media and return the local path
+- `edit_message`: edit a sent text message
+- `delete_message`: revoke a message (own always; others' when admin)
+- `transcribe_audio`: download a voice note and transcribe it via the configured API
+
+## Design notes
+
+- All WhatsApp logs go to **stderr**; stdout carries only MCP JSON-RPC (stdio corruption kills MCP servers).
+- Media download captures the CDN `direct_path` when a message is received and stores per-message filenames — the two classic sources of `403` and overwritten files in the upstream project.
+- Reactions, polls, edits, captions, forwarded flags, revocations and outgoing messages are stored, not silently dropped.
+- `@lid` senders are normalized to phone-number JIDs where WhatsApp exposes the mapping.
+- The last message per chat is joined through a `rowid` subquery (timestamp-equality joins duplicate or drop chats) and content search is FTS5-backed.
+- whatsmeow must track current WhatsApp protocol releases; when the client starts failing with `client outdated (405)`, update the dependency (`go get go.mau.fi/whatsmeow@latest && go build`).
