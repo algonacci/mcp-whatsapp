@@ -20,7 +20,7 @@ go build -o mcp-whatsapp .
 ./mcp-whatsapp pair --phone +62812xxxxxxx
 ```
 
-Session keys and history live in `store/` (mode `0700`, files `0600`). Re-pairing is needed if WhatsApp logs the device out, which typically happens after ~20 days of inactivity.
+Session keys and history live in `$XDG_DATA_HOME/mcp-whatsapp/store` (default `~/.local/share/mcp-whatsapp/store`; override with `MCP_WHATSAPP_STORE_DIR`), mode `0700`, files `0600`. One shared store = one WhatsApp session shared by every MCP client on the machine, so don't run two of them with live WhatsApp connections at the same moment. Re-pairing is needed if WhatsApp logs the device out, which typically happens after ~20 days of inactivity.
 
 Register in an MCP client:
 

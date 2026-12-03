@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -20,7 +21,7 @@ type Config struct {
 
 func LoadConfig() Config {
 	cfg := Config{
-		StoreDir:        env("MCP_WHATSAPP_STORE_DIR", "store"),
+		StoreDir:        env("MCP_WHATSAPP_STORE_DIR", defaultStoreDir()),
 		ReadOnly:        envIsTrue("MCP_WHATSAPP_READONLY"),
 		TranscribeURL:   os.Getenv("MCP_WHATSAPP_TRANSCRIBE_URL"),
 		TranscribeKey:   os.Getenv("MCP_WHATSAPP_TRANSCRIBE_KEY"),
@@ -28,6 +29,20 @@ func LoadConfig() Config {
 	}
 	cfg.Allowlist = parseAllowlist(os.Getenv("MCP_WHATSAPP_ALLOWLIST"))
 	return cfg
+}
+
+// defaultStoreDir resolves the per-user data directory so the binary can be
+// launched by any MCP client from any working directory: one shared store,
+// one WhatsApp session.
+func defaultStoreDir() string {
+	if x := os.Getenv("XDG_DATA_HOME"); x != "" {
+		return filepath.Join(x, "mcp-whatsapp", "store")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "store"
+	}
+	return filepath.Join(home, ".local", "share", "mcp-whatsapp", "store")
 }
 
 func env(key, def string) string {
