@@ -122,6 +122,19 @@ func (s *Store) migrate() error {
 			content, message_id UNINDEXED, chat_jid UNINDEXED
 		);
 	`)
+	if err != nil {
+		return err
+	}
+	// One-time normalization: strip linked-device suffixes (":28") from stored
+	// sender/contact JIDs so phone-based sender filters keep matching.
+	_, err = s.db.Exec(`
+		UPDATE messages SET sender =
+			substr(sender, 1, instr(sender, ':') - 1) || substr(sender, instr(sender, '@'))
+		WHERE sender LIKE '%:%@%';
+		UPDATE contacts SET jid =
+			substr(jid, 1, instr(jid, ':') - 1) || substr(jid, instr(jid, '@'))
+		WHERE jid LIKE '%:%@%';
+	`)
 	return err
 }
 

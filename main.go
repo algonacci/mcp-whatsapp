@@ -139,10 +139,19 @@ func runPair(cfg Config, logf *log.Logger, phone string) error {
 		switch {
 		case evt == whatsmeow.QRChannelSuccess:
 			logf.Printf("paired successfully as %s", client.Store.ID.User)
-			// Give the session a moment to persist.
-			time.Sleep(2 * time.Second)
-			logf.Printf("done: start the MCP server normally now")
-			return nil
+			// The server sends a 515 reconnect directive right after pairing.
+			// Exiting before that reconnect settles can leave stale session
+			// keys in the store, which fail with 401 on the next start.
+			deadline := time.Now().Add(45 * time.Second)
+			for time.Now().Before(deadline) {
+				if client.IsConnected() && client.IsLoggedIn() {
+					time.Sleep(2 * time.Second) // let the store finish persisting keys
+					logf.Printf("session persisted; start the MCP server normally now")
+					return nil
+				}
+				time.Sleep(500 * time.Millisecond)
+			}
+			return fmt.Errorf("paired but the post-pair reconnect did not settle; run `mcp-whatsapp pair` again")
 		case evt.Event == "code":
 			if phone == "" {
 				qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stderr)

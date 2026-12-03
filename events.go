@@ -254,6 +254,12 @@ func (h *Handler) handleHistorySync(evt *events.HistorySync) {
 func extractMessageData(msg *waE2E.Message) extracted {
 	var ex extracted
 
+	// Messages sent from another of the user's own devices arrive wrapped;
+	// whatsmeow does not unwrap these automatically.
+	if ds := msg.GetDeviceSentMessage(); ds != nil {
+		return extractMessageData(ds.GetMessage())
+	}
+
 	switch {
 	case msg.GetConversation() != "":
 		ex.content = msg.GetConversation()
@@ -388,13 +394,14 @@ func firstCaption(msg *waE2E.Message) string {
 
 func (h *Handler) ownJID() types.JID {
 	if h.client.Store != nil && h.client.Store.ID != nil {
-		return *h.client.Store.ID
+		return h.client.Store.ID.ToNonAD() // strip the linked-device suffix
 	}
 	return types.EmptyJID
 }
 
 // resolveSender canonicalizes a message sender to a phone-number JID when the
-// mapping is known (WhatsApp increasingly sends @lid addresses).
+// mapping is known (WhatsApp increasingly sends @lid addresses), stripping
+// device suffixes (":28") so sender filters keep matching.
 func (h *Handler) resolveSender(ctx context.Context, src types.MessageSource) string {
 	return h.resolvePN(ctx, src.Sender, src.SenderAlt)
 }
@@ -404,17 +411,17 @@ func (h *Handler) resolvePN(ctx context.Context, jid, alt types.JID) string {
 		return ""
 	}
 	if jid.Server == types.DefaultUserServer || jid.Server == types.GroupServer {
-		return jid.String()
+		return jid.ToNonAD().String()
 	}
 	if alt.Server == types.DefaultUserServer && alt.User != "" {
-		return alt.String()
+		return alt.ToNonAD().String()
 	}
 	if h.client.Store != nil && h.client.Store.LIDs != nil {
 		if pn, err := h.client.Store.LIDs.GetPNForLID(ctx, jid); err == nil && pn.User != "" {
-			return pn.String()
+			return pn.ToNonAD().String()
 		}
 	}
-	return jid.String()
+	return jid.ToNonAD().String()
 }
 
 func (h *Handler) historySender(ctx context.Context, chatJID types.JID, key *waCommon.MessageKey, isFromMe bool) string {
@@ -457,6 +464,12 @@ func (h *Handler) chatName(ctx context.Context, jid types.JID, histName, histDis
 	}
 	if histDisplay != "" {
 		return histDisplay
+	}
+	// "Message yourself" chats resolve to the own contact; label them clearly.
+	// Checked before the cache because stale self-chats may hold the bare
+	// phone number as their name.
+	if pn := h.resolvePN(ctx, jid, types.EmptyJID); pn != "" && jidUserPart(pn) == h.ownJID().User {
+		return "You"
 	}
 	if cached := h.store.GetChatName(ctx, jid.String()); cached != "" && cached != jid.User {
 		return cached
