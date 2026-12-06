@@ -44,10 +44,35 @@ Register in an MCP client:
 | `MCP_WHATSAPP_CHAT_ALLOWLIST` | empty | Comma-separated chats visible to read tools; empty = all chats readable |
 | `MCP_WHATSAPP_MAX_SENDS_PER_MINUTE` | `20` | Rolling-minute cap on outgoing actions (anti-ban guardrail); negative disables |
 | `MCP_WHATSAPP_AUTO_MEDIA` | unset | `1` downloads attachments to the media dir as messages arrive |
+| `MCP_WHATSAPP_QUIET` | on | Message text is kept out of logs; `0` prints a preview of each stored message to stderr |
+| `MCP_WHATSAPP_DEBUG` | unset | `1` enables verbose whatsmeow protocol logging for the server (not for `pair`); debug logs can contain phone numbers and protocol payloads |
 | `MCP_WHATSAPP_WEBHOOK_URL` | unset | POSTs every stored message as JSON to this URL |
 | `MCP_WHATSAPP_TRANSCRIBE_URL` | unset | OpenAI-compatible transcription endpoint for `transcribe_audio` (e.g. Groq `https://api.groq.com/openai/v1/audio/transcriptions`) |
 | `MCP_WHATSAPP_TRANSCRIBE_KEY` | unset | Bearer token for the endpoint above |
 | `MCP_WHATSAPP_TRANSCRIBE_MODEL` | `whisper-large-v3` | Model name sent to the endpoint |
+
+## Offline digest server
+
+Besides the full server, the same binary serves a **second, offline MCP surface** scoped to exactly one chat:
+
+```bash
+./mcp-whatsapp digest --chat 120393xxxx@g.us   # phone numbers work too
+```
+
+It opens the message database in SQLite read-only mode (`PRAGMA query_only=1`), requires no WhatsApp session, and never opens a WhatsApp connection — so it cannot send, react, mark read, or download media. It exposes three read tools: `list_messages` (chronological, deleted and textless rows excluded, `after`/`before`/`query` filters, paging), `chat_info`, and `get_context`.
+
+Use it for agent jobs that process untrusted message content — summarization/digest workflows — so they hold no write tools and no live session. Find the chat JID with the main server's `list_chats` first; the scope must match the stored chat JID form. `MCP_WHATSAPP_CHAT_ALLOWLIST` applies here too: a chat outside it is refused at startup. Unknown subcommands exit with an error instead of starting the live server.
+
+```json
+{
+  "mcpServers": {
+    "whatsapp-digest": {
+      "command": "/path/to/mcp-whatsapp",
+      "args": ["digest", "--chat", "120393xxxx@g.us"]
+    }
+  }
+}
+```
 
 ## Tools
 
@@ -74,6 +99,7 @@ Register in an MCP client:
 ## Anti-ban notes
 
 - Read tools never touch WhatsApp servers — they answer from the local database.
+- The offline digest server (`mcp-whatsapp digest`) is the extreme case: no WhatsApp connection exists at all, so nothing can be sent or marked read from that surface.
 - Outgoing actions are capped per minute (`MCP_WHATSAPP_MAX_SENDS_PER_MINUTE`) and logged (`[audit]` lines on stderr); combine with `MCP_WHATSAPP_ALLOWLIST` and `MCP_WHATSAPP_READONLY` to keep automation from looking like bulk messaging.
 - Reactions, replies and read receipts are sent exactly like the official client does.
 

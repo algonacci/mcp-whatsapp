@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -27,14 +28,30 @@ func main() {
 	logf := log.New(os.Stderr, "mcp-whatsapp ", 0)
 
 	args := os.Args[1:]
-	if len(args) > 0 && args[0] == "pair" {
-		pairFlags := flag.NewFlagSet("pair", flag.ExitOnError)
-		phone := pairFlags.String("phone", "", "pair by phone number instead of QR code")
-		pairFlags.Parse(args[1:])
-		if err := runPair(cfg, logf, *phone); err != nil {
-			logf.Fatalf("pairing failed: %v", err)
+	if len(args) > 0 {
+		switch args[0] {
+		case "pair":
+			pairFlags := flag.NewFlagSet("pair", flag.ExitOnError)
+			phone := pairFlags.String("phone", "", "pair by phone number instead of QR code")
+			pairFlags.Parse(args[1:])
+			if err := runPair(cfg, logf, *phone); err != nil {
+				logf.Fatalf("pairing failed: %v", err)
+			}
+			return
+		case "digest":
+			// Offline, read-only MCP surface over the message store, scoped to
+			// one chat. No WhatsApp connection is ever opened.
+			digestFlags := flag.NewFlagSet("digest", flag.ExitOnError)
+			chat := digestFlags.String("chat", "", "chat to scope reads to (phone number or chat JID, e.g. a …@g.us group)")
+			digestFlags.Parse(args[1:])
+			if err := runDigest(cfg, *chat, logf); err != nil {
+				logf.Fatalf("digest MCP stopped: %v", err)
+			}
+			return
+		default:
+			// A typo must not open a second live WhatsApp connection with write tools.
+			logf.Fatalf("unknown command %q (use: pair, digest, or no argument to serve)", args[0])
 		}
-		return
 	}
 	runServe(cfg, logf)
 }
@@ -63,7 +80,7 @@ func runServe(cfg Config, logf *log.Logger) {
 		device = container.NewDevice()
 	}
 
-	client := whatsmeow.NewClient(device, newStderrLogger("whatsmeow", false))
+	client := whatsmeow.NewClient(device, newStderrLogger("whatsmeow", cfg.Debug))
 	handler := &Handler{client: client, store: store, cfg: cfg, log: newStderrLogger("handler", false)}
 	handler.Register()
 
@@ -104,6 +121,7 @@ func runPair(cfg Config, logf *log.Logger, phone string) error {
 		device = container.NewDevice()
 	}
 
+	// whatsmeow logs the raw QR payload (device secret) at debug level.
 	client := whatsmeow.NewClient(device, newStderrLogger("whatsmeow", false))
 	if client.Store.ID != nil {
 		logf.Printf("already paired as %s; nothing to do", client.Store.ID.User)
@@ -135,6 +153,7 @@ func runPair(cfg Config, logf *log.Logger, phone string) error {
 		fmt.Fprintln(os.Stderr, "Scan this QR code with WhatsApp: Settings > Linked Devices > Link a Device")
 	}
 
+	var qrCount int
 	for evt := range qrChan {
 		switch {
 		case evt == whatsmeow.QRChannelSuccess:
@@ -154,6 +173,11 @@ func runPair(cfg Config, logf *log.Logger, phone string) error {
 			return fmt.Errorf("paired but the post-pair reconnect did not settle; run `mcp-whatsapp pair` again")
 		case evt.Event == "code":
 			if phone == "" {
+				qrCount++
+				if stderrIsTTY() {
+					fmt.Fprint(os.Stderr, "\033[2J\033[H")
+				}
+				fmt.Fprintf(os.Stderr, "QR #%d refreshed at %s — scan the newest code (each expires in ~20s)\n", qrCount, time.Now().Format("15:04:05"))
 				qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stderr)
 				fmt.Fprintln(os.Stderr, "(waiting for scan…)")
 			}
@@ -166,13 +190,22 @@ func runPair(cfg Config, logf *log.Logger, phone string) error {
 	return fmt.Errorf("QR channel closed before pairing completed")
 }
 
+// stderrIsTTY reports whether stderr is an interactive terminal, so screen
+// control sequences are only emitted where they make sense.
+func stderrIsTTY() bool {
+	fi, err := os.Stderr.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
 // sessionContainer opens the whatsmeow session database (pure-Go SQLite, so
 // the binary builds and runs without CGO everywhere).
 func sessionContainer(ctx context.Context, cfg Config, logf *log.Logger) (*sqlstore.Container, error) {
 	if err := mkdirPrivate(cfg.StoreDir); err != nil {
 		return nil, err
 	}
-	return sqlstore.New(ctx, "sqlite",
-		"file:"+cfg.StoreDir+"/session.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)",
-		newStderrLogger("database", false))
+	dsn, err := sqliteDSN(filepath.Join(cfg.StoreDir, "session.db"), "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+	if err != nil {
+		return nil, err
+	}
+	return sqlstore.New(ctx, "sqlite", dsn, newStderrLogger("database", false))
 }
