@@ -13,3 +13,4 @@ mcp-whatsapp.exe
 # Go
 *.test
 *.out
+.argus/
