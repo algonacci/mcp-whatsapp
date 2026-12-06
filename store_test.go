@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -37,6 +38,149 @@ func seedMessages(t *testing.T, s *Store) {
 	}
 	if err := s.UpsertContact(ctx, "628120001@s.whatsapp.net", "Budi"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestOpenStoreReadOnly verifies the offline surface: it opens an existing
+// store read-only, refuses a missing database, and rejects writes.
+func TestOpenStoreReadOnly(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	seedMessages(t, s)
+
+	ro, err := OpenStoreReadOnly(dir)
+	if err != nil {
+		t.Fatalf("OpenStoreReadOnly: %v", err)
+	}
+	defer ro.Close()
+
+	// Content is required so StoreMessage does not drop the row before any
+	// SQL runs (textless rows short-circuit by design).
+	if err := ro.StoreMessage(context.Background(), &MsgRow{ID: "x", ChatJID: "c", Timestamp: 1, MessageType: "text", Content: "harusnya gagal"}); err == nil {
+		t.Fatal("write through read-only store unexpectedly succeeded")
+	}
+
+	if _, err := OpenStoreReadOnly(t.TempDir()); err == nil {
+		t.Fatal("expected error for missing message database")
+	}
+}
+
+// TestListDigestMessages verifies chronological scoped reads with deleted and
+// textless rows excluded, plus after/before/query filters and paging.
+func TestListDigestMessages(t *testing.T) {
+	s := testStore(t)
+	seedMessages(t, s)
+	ctx := context.Background()
+
+	// Deleted rows, media rows without text, and captioned media rows.
+	for _, m := range []*MsgRow{
+		{ID: "del", ChatJID: "628120001@s.whatsapp.net", Sender: "628120001@s.whatsapp.net", Content: "dihapus", Timestamp: 150, MessageType: "text", Deleted: true},
+		{ID: "img", ChatJID: "628120001@s.whatsapp.net", Sender: "628120001@s.whatsapp.net", Timestamp: 160, MessageType: "image", MediaType: "image"},
+		{ID: "imgcap", ChatJID: "628120001@s.whatsapp.net", Sender: "628120001@s.whatsapp.net", Caption: "foto kucing", Timestamp: 170, MessageType: "image", MediaType: "image"},
+	} {
+		if err := s.StoreMessage(ctx, m); err != nil {
+			t.Fatalf("StoreMessage(%s): %v", m.ID, err)
+		}
+	}
+
+	chat := "628120001@s.whatsapp.net"
+	rows, err := s.ListDigestMessages(ctx, chat, "", "", "", 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 0, len(rows))
+	for _, m := range rows {
+		ids = append(ids, m.ID)
+	}
+	idsStr := strings.Join(ids, ",")
+	// Chronological: m1(100), imgcap(170), m2(200), m3(300). Deleted and
+	// textless rows are excluded.
+	if idsStr != "m1,imgcap,m2,m3" {
+		t.Fatalf("digest rows = %v, want [m1 imgcap m2 m3]", ids)
+	}
+
+	// after filter: strictly after unix 120 → imgcap(170), m2(200), m3(300).
+	rows, err = s.ListDigestMessages(ctx, chat, "1970-01-01T00:02:00Z", "", "", 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 || rows[0].ID != "imgcap" {
+		t.Fatalf("after filter rows = %v", rows)
+	}
+
+	// before filter: strictly before unix 180.
+	rows, err = s.ListDigestMessages(ctx, chat, "", "1970-01-01T00:03:00Z", "", 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[1].ID != "imgcap" {
+		t.Fatalf("before filter rows = %v", ids)
+	}
+
+	// Content query via FTS.
+	rows, err = s.ListDigestMessages(ctx, chat, "", "", "riset", 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != "m2" {
+		t.Fatalf("query rows = %v", ids)
+	}
+
+	// Paging: limit 2, page 1 → m2(200), m3(300).
+	rows, err = s.ListDigestMessages(ctx, chat, "", "", "", 2, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].ID != "m2" || rows[1].ID != "m3" {
+		t.Fatalf("page 1 rows = %v", rows)
+	}
+}
+
+// TestChatStats verifies the digest count/latest-timestamp summary.
+func TestChatStats(t *testing.T) {
+	s := testStore(t)
+	seedMessages(t, s)
+
+	count, latest, err := s.ChatStats(context.Background(), "628120001@s.whatsapp.net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 3 || latest != 300 {
+		t.Fatalf("ChatStats = (%d, %d), want (3, 300)", count, latest)
+	}
+}
+
+// TestNewDigestScope verifies scope normalization: phone numbers become user
+// JIDs, device parts are stripped, garbage is rejected.
+func TestNewDigestScope(t *testing.T) {
+	s := testStore(t)
+
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"628120001", "628120001@s.whatsapp.net"},
+		{"+628120001", "628120001@s.whatsapp.net"},
+		{"12039@g.us", "12039@g.us"},
+		{"628120001.0:11@s.whatsapp.net", "628120001@s.whatsapp.net"},
+	}
+	for _, c := range cases {
+		scope, err := newDigestScope(s, c.in)
+		if err != nil {
+			t.Fatalf("newDigestScope(%q): %v", c.in, err)
+		}
+		if scope.jid != c.want {
+			t.Fatalf("newDigestScope(%q) = %q, want %q", c.in, scope.jid, c.want)
+		}
+	}
+	for _, bad := range []string{"", "grup-tanpa-server", "@g.us"} {
+		if _, err := newDigestScope(s, bad); err == nil {
+			t.Fatalf("newDigestScope(%q) unexpectedly succeeded", bad)
+		}
 	}
 }
 

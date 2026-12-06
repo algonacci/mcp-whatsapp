@@ -19,8 +19,9 @@ type Store struct {
 }
 
 const msgCols = `id, chat_jid, sender, content, timestamp, is_from_me, message_type,
-	media_type, filename, url, direct_path, media_key, file_sha256, file_enc_sha256,
-	file_length, caption, edited, edit_timestamp, forwarded, deleted, quoted_id, quoted_text,
+	COALESCE(media_type, ''), COALESCE(filename, ''), COALESCE(url, ''), COALESCE(direct_path, ''),
+	media_key, file_sha256, file_enc_sha256, COALESCE(file_length, 0), COALESCE(caption, ''),
+	edited, edit_timestamp, forwarded, deleted, COALESCE(quoted_id, ''), COALESCE(quoted_text, ''),
 	COALESCE((SELECT name FROM contacts WHERE contacts.jid = messages.sender LIMIT 1), '') AS sender_name`
 
 // insertCols is the plain column list for INSERT (no expressions allowed there).
@@ -82,6 +83,25 @@ func OpenStore(dir string) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// OpenStoreReadOnly opens the message database without creating, migrating, or
+// writing anything. Used by the offline digest surface, which must never touch
+// the live store or hold a WhatsApp connection.
+func OpenStoreReadOnly(dir string) (*Store, error) {
+	path := dir + "/messages.db"
+	if _, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("message database not found: %v", err)
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?_query_only=1&mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, fmt.Errorf("failed to open message database: %v", err)
+	}
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("failed to read message database: %v", err)
+	}
+	return &Store{db: db}, nil
 }
 
 func (s *Store) migrate() error {
@@ -496,6 +516,77 @@ func (s *Store) ListMessages(ctx context.Context, after, before, sender, chatJID
 	}
 	defer rows.Close()
 	return scanMsgRows(rows)
+}
+
+// ListDigestMessages returns surviving text messages of one chat in
+// chronological (oldest first) order for digest workflows: deleted rows and
+// rows with neither content nor caption are excluded. A non-empty query
+// narrows to content matches (FTS5 with LIKE fallback, same as ListMessages).
+func (s *Store) ListDigestMessages(ctx context.Context, chatJID, after, before, query string, limit, page int) ([]*MsgRow, error) {
+	clampPage(&limit, &page)
+	where := []string{
+		`chat_jid = ?`,
+		`deleted = 0`,
+		`(TRIM(content) != '' OR TRIM(COALESCE(caption, '')) != '')`,
+	}
+	args := []any{chatJID}
+	if after != "" {
+		ts, err := parseISO(after)
+		if err != nil {
+			return nil, err
+		}
+		where = append(where, `timestamp > ?`)
+		args = append(args, ts)
+	}
+	if before != "" {
+		ts, err := parseISO(before)
+		if err != nil {
+			return nil, err
+		}
+		where = append(where, `timestamp < ?`)
+		args = append(args, ts)
+	}
+
+	if query != "" {
+		if ftsQuery := sanitizeFTS(query); ftsQuery != "" {
+			// Placeholder order: MATCH arg first, then the regular filter args.
+			q := `SELECT ` + msgCols + ` FROM messages
+				JOIN messages_fts f ON f.message_id = messages.id AND f.chat_jid = messages.chat_jid
+				WHERE messages_fts MATCH ?`
+			ftsArgs := []any{ftsQuery}
+			ftsArgs = append(ftsArgs, args...)
+			q += ` AND ` + strings.Join(where, " AND ")
+			q += ` ORDER BY timestamp ASC, rowid ASC LIMIT ? OFFSET ?`
+			ftsArgs = append(ftsArgs, limit, page*limit)
+			rows, err := s.db.QueryContext(ctx, q, ftsArgs...)
+			if err == nil {
+				defer rows.Close()
+				return scanMsgRows(rows)
+			}
+			// fall through to LIKE on FTS error
+		}
+		where = append(where, `(content LIKE ? OR COALESCE(caption, '') LIKE ?)`)
+		args = append(args, "%"+query+"%", "%"+query+"%")
+	}
+
+	q := `SELECT ` + msgCols + ` FROM messages WHERE ` + strings.Join(where, " AND ") +
+		` ORDER BY timestamp ASC, rowid ASC LIMIT ? OFFSET ?`
+	args = append(args, limit, page*limit)
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanMsgRows(rows)
+}
+
+// ChatStats returns the number of surviving messages and the latest timestamp
+// for one chat.
+func (s *Store) ChatStats(ctx context.Context, chatJID string) (count int, latest int64, err error) {
+	err = s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*), COALESCE(MAX(timestamp), 0) FROM messages WHERE chat_jid = ? AND deleted = 0`,
+		chatJID).Scan(&count, &latest)
+	return count, latest, err
 }
 
 // GetMessagesAround returns messages immediately before or after a timestamp

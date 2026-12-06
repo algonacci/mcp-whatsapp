@@ -10,6 +10,7 @@ Status vs the upstream feature backlog ([lharries/whatsapp-mcp](https://github.c
 Correctness/security/infra from upstream (all resolved by architecture or fixes): client-outdated 405 (whatsmeow tracked at latest), media 403 (`direct_path` capture), REST API path traversal & 0.0.0.0 exposure (no REST API exists), LID normalization, rowid last-message JOIN, FTS5 + indexes + WAL, stderr-only logging, dropped message types (reactions/polls/edits/captions/outgoing/forwarded/DeviceSent), `.bin` documents, media filename collisions, timestamp serialization, store permissions, read-only mode, recipient allowlist, phone pairing, transcription, edit/delete, pure-Go SQLite.
 
 Features already built: `sender_name` resolution, `get_group_info`, `mark_read`, `screenshot` (chat list + thread PNG), reply quoting + mentions, `react_message`, send rate limit + audit log, webhook POST, read-side chat allowlist, auto-download media.
+Post-fork additions (Dec 2026): offline digest server (`mcp-whatsapp digest --chat`) — a second read-only MCP surface over SQLite (`PRAGMA query_only=1`), scoped to one chat at startup, no WhatsApp connection, no write tools (least-privilege surface for summarization jobs, part of #14); `MCP_WHATSAPP_QUIET` log suppression; QR refresh counter + `MCP_WHATSAPP_DEBUG` protocol logging; NULL-safe message row scans.
 
 ## Now — low risk, small
 
