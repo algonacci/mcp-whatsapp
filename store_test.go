@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -169,7 +171,7 @@ func TestNewDigestScope(t *testing.T) {
 		{"628120001.0:11@s.whatsapp.net", "628120001@s.whatsapp.net"},
 	}
 	for _, c := range cases {
-		scope, err := newDigestScope(s, c.in)
+		scope, err := newDigestScope(s, Config{}, c.in)
 		if err != nil {
 			t.Fatalf("newDigestScope(%q): %v", c.in, err)
 		}
@@ -178,7 +180,7 @@ func TestNewDigestScope(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"", "grup-tanpa-server", "@g.us"} {
-		if _, err := newDigestScope(s, bad); err == nil {
+		if _, err := newDigestScope(s, Config{}, bad); err == nil {
 			t.Fatalf("newDigestScope(%q) unexpectedly succeeded", bad)
 		}
 	}
@@ -378,5 +380,107 @@ func TestSenderNameJoin(t *testing.T) {
 	}
 	if m, _ := s.GetMessage(context.Background(), "12039@g.us", "g1"); m.SenderName != "Budi" {
 		t.Fatalf("GetMessage sender_name = %q", m.SenderName)
+	}
+}
+
+func ids(rows []*MsgRow) string {
+	out := make([]string, 0, len(rows))
+	for _, m := range rows {
+		out = append(out, m.ID)
+	}
+	return strings.Join(out, ",")
+}
+
+// Regression: FTS joins referenced ambiguous columns, so every search silently
+// fell back to a substring LIKE that also treated % and _ as wildcards.
+func TestSearchUsesTokenPrefixNotSubstring(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	chat := "628120009@s.whatsapp.net"
+	for _, m := range []*MsgRow{
+		{ID: "hit", ChatJID: chat, Sender: chat, Content: "risetnya jalan", Timestamp: 10, MessageType: "text"},
+		{ID: "mid", ChatJID: chat, Sender: chat, Content: "pariset", Timestamp: 20, MessageType: "text"},
+		{ID: "pct", ChatJID: chat, Sender: chat, Content: "diskon 50% hari ini", Timestamp: 30, MessageType: "text"},
+	} {
+		if err := s.StoreMessage(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := s.ListDigestMessages(ctx, chat, "", "", "riset", 50, 0)
+	if err != nil || ids(rows) != "hit" {
+		t.Fatalf("digest search = %q, %v; want hit", ids(rows), err)
+	}
+	rows, err = s.ListMessages(ctx, "", "", "", chat, "riset", 50, 0)
+	if err != nil || ids(rows) != "hit" {
+		t.Fatalf("list search = %q, %v; want hit", ids(rows), err)
+	}
+	if got := likeContains("50%_"); got != `%50\%\_%` {
+		t.Fatalf("likeContains = %q", got)
+	}
+}
+
+// Deleted neighbours must not leak captions, and rows sharing the anchor's
+// second must not disappear from context.
+func TestDigestNeighbors(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	chat := "628120010@s.whatsapp.net"
+	for _, m := range []*MsgRow{
+		{ID: "a", ChatJID: chat, Sender: chat, Content: "a", Timestamp: 100, MessageType: "text"},
+		{ID: "gone", ChatJID: chat, Sender: chat, Caption: "rahasia", Timestamp: 100, MessageType: "image", MediaType: "image", Deleted: true},
+		{ID: "b", ChatJID: chat, Sender: chat, Content: "b", Timestamp: 100, MessageType: "text"},
+		{ID: "c", ChatJID: chat, Sender: chat, Content: "c", Timestamp: 100, MessageType: "text"},
+		{ID: "d", ChatJID: chat, Sender: chat, Content: "d", Timestamp: 200, MessageType: "text"},
+	} {
+		if err := s.StoreMessage(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := s.DigestNeighbors(ctx, chat, "b", true, 5)
+	if err != nil || ids(before) != "a" {
+		t.Fatalf("before = %q, %v; want a", ids(before), err)
+	}
+	after, err := s.DigestNeighbors(ctx, chat, "b", false, 5)
+	if err != nil || ids(after) != "c,d" {
+		t.Fatalf("after = %q, %v; want c,d", ids(after), err)
+	}
+}
+
+// URI delimiters in the store path must not drop mode=ro or redirect the open.
+func TestOpenStoreReadOnlyEscapesPath(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "a#b?c")
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedMessages(t, s)
+	s.Close()
+
+	ro, err := OpenStoreReadOnly(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	if n, _, err := ro.ChatStats(context.Background(), "628120001@s.whatsapp.net"); err != nil || n != 3 {
+		t.Fatalf("ChatStats = %d, %v; want 3 rows from the real store", n, err)
+	}
+	if _, err := ro.db.Exec(`CREATE TABLE evil(x)`); err == nil {
+		t.Fatal("write through read-only store unexpectedly succeeded")
+	}
+	ents, _ := os.ReadDir(parent)
+	if len(ents) != 1 {
+		t.Fatalf("unexpected files beside the store dir: %v", ents)
+	}
+}
+
+func TestDigestScopeHonorsChatAllowlist(t *testing.T) {
+	s := testStore(t)
+	cfg := Config{ChatAllowlist: parseAllowlist("628120001")}
+	if _, err := newDigestScope(s, cfg, "628120001"); err != nil {
+		t.Fatalf("allowed chat refused: %v", err)
+	}
+	if _, err := newDigestScope(s, cfg, "628120002"); err == nil {
+		t.Fatal("chat outside MCP_WHATSAPP_CHAT_ALLOWLIST was accepted")
 	}
 }

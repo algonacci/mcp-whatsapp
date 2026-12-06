@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -18,10 +20,13 @@ type Store struct {
 	db *sql.DB
 }
 
-const msgCols = `id, chat_jid, sender, content, timestamp, is_from_me, message_type,
-	COALESCE(media_type, ''), COALESCE(filename, ''), COALESCE(url, ''), COALESCE(direct_path, ''),
-	media_key, file_sha256, file_enc_sha256, COALESCE(file_length, 0), COALESCE(caption, ''),
-	edited, edit_timestamp, forwarded, deleted, COALESCE(quoted_id, ''), COALESCE(quoted_text, ''),
+const msgCols = `messages.id, messages.chat_jid, messages.sender, messages.content, messages.timestamp,
+	messages.is_from_me, messages.message_type,
+	COALESCE(messages.media_type, ''), COALESCE(messages.filename, ''), COALESCE(messages.url, ''),
+	COALESCE(messages.direct_path, ''), messages.media_key, messages.file_sha256, messages.file_enc_sha256,
+	COALESCE(messages.file_length, 0), COALESCE(messages.caption, ''), messages.edited,
+	messages.edit_timestamp, messages.forwarded, messages.deleted, COALESCE(messages.quoted_id, ''),
+	COALESCE(messages.quoted_text, ''),
 	COALESCE((SELECT name FROM contacts WHERE contacts.jid = messages.sender LIMIT 1), '') AS sender_name`
 
 // insertCols is the plain column list for INSERT (no expressions allowed there).
@@ -73,7 +78,11 @@ func OpenStore(dir string) (*Store, error) {
 	if err := mkdirPrivate(dir); err != nil {
 		return nil, fmt.Errorf("failed to create store directory: %v", err)
 	}
-	db, err := sql.Open("sqlite", "file:"+dir+"/messages.db?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(0)")
+	dsn, err := sqliteDSN(filepath.Join(dir, "messages.db"), "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(0)")
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open message database: %v", err)
 	}
@@ -89,11 +98,15 @@ func OpenStore(dir string) (*Store, error) {
 // writing anything. Used by the offline digest surface, which must never touch
 // the live store or hold a WhatsApp connection.
 func OpenStoreReadOnly(dir string) (*Store, error) {
-	path := dir + "/messages.db"
+	path := filepath.Join(dir, "messages.db")
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("message database not found: %v", err)
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?_query_only=1&mode=ro&_pragma=busy_timeout(5000)")
+	dsn, err := sqliteDSN(path, "mode=ro&_query_only=1&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open message database: %v", err)
 	}
@@ -102,6 +115,21 @@ func OpenStoreReadOnly(dir string) (*Store, error) {
 		return nil, fmt.Errorf("failed to read message database: %v", err)
 	}
 	return &Store{db: db}, nil
+}
+
+// sqliteDSN escapes the path so URI delimiters in a directory name (# ? %)
+// cannot drop parameters such as mode=ro or point SQLite at another file.
+func sqliteDSN(path, query string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("database path: %v", err)
+	}
+	p := filepath.ToSlash(abs)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	u := url.URL{Scheme: "file", Path: p, RawQuery: query}
+	return u.String(), nil
 }
 
 func (s *Store) migrate() error {
@@ -454,7 +482,7 @@ func (s *Store) ListMessages(ctx context.Context, after, before, sender, chatJID
 		if err != nil {
 			return nil, err
 		}
-		where = append(where, `timestamp > ?`)
+		where = append(where, `messages.timestamp > ?`)
 		args = append(args, ts)
 	}
 	if before != "" {
@@ -462,20 +490,20 @@ func (s *Store) ListMessages(ctx context.Context, after, before, sender, chatJID
 		if err != nil {
 			return nil, err
 		}
-		where = append(where, `timestamp < ?`)
+		where = append(where, `messages.timestamp < ?`)
 		args = append(args, ts)
 	}
 	if sender != "" {
 		if strings.Contains(sender, "@") {
-			where = append(where, `sender = ?`)
+			where = append(where, `messages.sender = ?`)
 			args = append(args, strings.ToLower(sender))
 		} else {
-			where = append(where, `sender LIKE ? || '@%'`)
+			where = append(where, `messages.sender LIKE ? || '@%'`)
 			args = append(args, sender)
 		}
 	}
 	if chatJID != "" {
-		where = append(where, `chat_jid = ?`)
+		where = append(where, `messages.chat_jid = ?`)
 		args = append(args, chatJID)
 	}
 
@@ -491,7 +519,7 @@ func (s *Store) ListMessages(ctx context.Context, after, before, sender, chatJID
 			if len(where) > 0 {
 				q += ` AND ` + strings.Join(where, " AND ")
 			}
-			q += ` ORDER BY messages.timestamp DESC LIMIT ? OFFSET ?`
+			q += ` ORDER BY messages.timestamp DESC, messages.rowid DESC LIMIT ? OFFSET ?`
 			ftsArgs = append(ftsArgs, limit, page*limit)
 			rows, err := s.db.QueryContext(ctx, q, ftsArgs...)
 			if err == nil {
@@ -500,8 +528,8 @@ func (s *Store) ListMessages(ctx context.Context, after, before, sender, chatJID
 			}
 			// fall through to LIKE on FTS error
 		}
-		where = append(where, `content LIKE ?`)
-		args = append(args, "%"+query+"%")
+		where = append(where, `messages.content LIKE ? ESCAPE '\'`)
+		args = append(args, likeContains(query))
 	}
 
 	q := `SELECT ` + msgCols + ` FROM messages`
@@ -525,9 +553,9 @@ func (s *Store) ListMessages(ctx context.Context, after, before, sender, chatJID
 func (s *Store) ListDigestMessages(ctx context.Context, chatJID, after, before, query string, limit, page int) ([]*MsgRow, error) {
 	clampPage(&limit, &page)
 	where := []string{
-		`chat_jid = ?`,
-		`deleted = 0`,
-		`(TRIM(content) != '' OR TRIM(COALESCE(caption, '')) != '')`,
+		`messages.chat_jid = ?`,
+		`messages.deleted = 0`,
+		`(TRIM(messages.content) != '' OR TRIM(COALESCE(messages.caption, '')) != '')`,
 	}
 	args := []any{chatJID}
 	if after != "" {
@@ -535,7 +563,7 @@ func (s *Store) ListDigestMessages(ctx context.Context, chatJID, after, before, 
 		if err != nil {
 			return nil, err
 		}
-		where = append(where, `timestamp > ?`)
+		where = append(where, `messages.timestamp > ?`)
 		args = append(args, ts)
 	}
 	if before != "" {
@@ -543,7 +571,7 @@ func (s *Store) ListDigestMessages(ctx context.Context, chatJID, after, before, 
 		if err != nil {
 			return nil, err
 		}
-		where = append(where, `timestamp < ?`)
+		where = append(where, `messages.timestamp < ?`)
 		args = append(args, ts)
 	}
 
@@ -556,7 +584,7 @@ func (s *Store) ListDigestMessages(ctx context.Context, chatJID, after, before, 
 			ftsArgs := []any{ftsQuery}
 			ftsArgs = append(ftsArgs, args...)
 			q += ` AND ` + strings.Join(where, " AND ")
-			q += ` ORDER BY timestamp ASC, rowid ASC LIMIT ? OFFSET ?`
+			q += ` ORDER BY messages.timestamp ASC, messages.rowid ASC LIMIT ? OFFSET ?`
 			ftsArgs = append(ftsArgs, limit, page*limit)
 			rows, err := s.db.QueryContext(ctx, q, ftsArgs...)
 			if err == nil {
@@ -565,12 +593,12 @@ func (s *Store) ListDigestMessages(ctx context.Context, chatJID, after, before, 
 			}
 			// fall through to LIKE on FTS error
 		}
-		where = append(where, `(content LIKE ? OR COALESCE(caption, '') LIKE ?)`)
-		args = append(args, "%"+query+"%", "%"+query+"%")
+		where = append(where, `(messages.content LIKE ? ESCAPE '\' OR COALESCE(messages.caption, '') LIKE ? ESCAPE '\')`)
+		args = append(args, likeContains(query), likeContains(query))
 	}
 
 	q := `SELECT ` + msgCols + ` FROM messages WHERE ` + strings.Join(where, " AND ") +
-		` ORDER BY timestamp ASC, rowid ASC LIMIT ? OFFSET ?`
+		` ORDER BY messages.timestamp ASC, messages.rowid ASC LIMIT ? OFFSET ?`
 	args = append(args, limit, page*limit)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -587,6 +615,35 @@ func (s *Store) ChatStats(ctx context.Context, chatJID string) (count int, lates
 		`SELECT COUNT(*), COALESCE(MAX(timestamp), 0) FROM messages WHERE chat_jid = ? AND deleted = 0`,
 		chatJID).Scan(&count, &latest)
 	return count, latest, err
+}
+
+// DigestNeighbors returns surviving messages of one chat next to an anchor
+// message, ordered like ListDigestMessages so rows sharing the anchor's second
+// are not skipped.
+func (s *Store) DigestNeighbors(ctx context.Context, chatJID, anchorID string, before bool, limit int) ([]*MsgRow, error) {
+	cmp, order := `>`, `ASC`
+	if before {
+		cmp, order = `<`, `DESC`
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT `+msgCols+` FROM messages
+		WHERE messages.chat_jid = ? AND messages.deleted = 0
+		  AND (messages.timestamp, messages.rowid) `+cmp+`
+		      (SELECT a.timestamp, a.rowid FROM messages a WHERE a.chat_jid = ? AND a.id = ?)
+		ORDER BY messages.timestamp `+order+`, messages.rowid `+order+` LIMIT ?`,
+		chatJID, chatJID, anchorID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out, err := scanMsgRows(rows)
+	if err != nil || !before {
+		return out, err
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, nil
 }
 
 // GetMessagesAround returns messages immediately before or after a timestamp
@@ -766,6 +823,12 @@ func jidUserPart(jid string) string {
 var ftsSanitizer = regexp.MustCompile(`[^\p{L}\p{N}\s]`)
 
 // sanitizeFTS strips FTS5 operators and builds a quoted prefix query.
+// likeContains builds a LIKE pattern that matches q literally (with ESCAPE '\').
+func likeContains(q string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + r.Replace(q) + "%"
+}
+
 func sanitizeFTS(q string) string {
 	cleaned := ftsSanitizer.ReplaceAllString(q, " ")
 	var tokens []string

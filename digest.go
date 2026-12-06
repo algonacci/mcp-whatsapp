@@ -28,7 +28,7 @@ type digestScope struct {
 
 // newDigestScope normalizes a phone number or chat JID into the stored
 // chat_jid form. Group and broadcast ids must be passed as full JIDs.
-func newDigestScope(store *Store, raw string) (*digestScope, error) {
+func newDigestScope(store *Store, cfg Config, raw string) (*digestScope, error) {
 	jid, err := parseRecipient(raw)
 	if err != nil {
 		return nil, err
@@ -36,7 +36,11 @@ func newDigestScope(store *Store, raw string) (*digestScope, error) {
 	if jid.User == "" || jid.Server == "" {
 		return nil, fmt.Errorf("chat is required (phone number or chat JID)")
 	}
-	return &digestScope{store: store, jid: jid.ToNonAD().String()}, nil
+	scoped := jid.ToNonAD().String()
+	if !cfg.chatAllowed(scoped) {
+		return nil, fmt.Errorf("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
+	}
+	return &digestScope{store: store, jid: scoped}, nil
 }
 
 // runDigest serves the offline read-only MCP surface. It requires an existing
@@ -51,14 +55,14 @@ func runDigest(cfg Config, raw string, logf *log.Logger) error {
 	}
 	defer store.Close()
 
-	scope, err := newDigestScope(store, raw)
+	scope, err := newDigestScope(store, cfg, raw)
 	if err != nil {
 		return err
 	}
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "mcp-whatsapp-digest", Version: version}, nil)
 	scope.registerTools(server)
-	logf.Printf("digest MCP ready (offline, read-only) for %s", scope.jid)
+	logf.Printf("digest MCP ready (offline, read-only)")
 	return server.Run(ctx, &mcp.StdioTransport{})
 }
 
@@ -134,11 +138,11 @@ func (d *digestScope) toolGetContext(ctx context.Context, _ *mcp.CallToolRequest
 	if target == nil || target.Deleted {
 		return fail("message %s not found in the scoped chat", in.MessageID)
 	}
-	before, err := d.store.GetMessagesAround(ctx, d.jid, target.Timestamp, true, clampInt(in.Before, 5, 20))
+	before, err := d.store.DigestNeighbors(ctx, d.jid, target.ID, true, clampInt(in.Before, 5, 20))
 	if err != nil {
 		return fail("database error: %v", err)
 	}
-	after, err := d.store.GetMessagesAround(ctx, d.jid, target.Timestamp, false, clampInt(in.After, 5, 20))
+	after, err := d.store.DigestNeighbors(ctx, d.jid, target.ID, false, clampInt(in.After, 5, 20))
 	if err != nil {
 		return fail("database error: %v", err)
 	}

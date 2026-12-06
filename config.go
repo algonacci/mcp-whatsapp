@@ -20,8 +20,7 @@ type Config struct {
 	// AutoMedia downloads attachments to the media dir as messages arrive.
 	AutoMedia bool
 
-	// Quiet suppresses per-message content previews in logs, so message text
-	// never reaches log collectors or agent-visible stderr.
+	// Quiet suppresses per-message content previews in logs (default on).
 	Quiet bool
 
 	// Debug enables verbose whatsmeow logging.
@@ -52,7 +51,7 @@ func LoadConfig() Config {
 	cfg.Allowlist = parseAllowlist(os.Getenv("MCP_WHATSAPP_ALLOWLIST"))
 	cfg.ChatAllowlist = parseAllowlist(os.Getenv("MCP_WHATSAPP_CHAT_ALLOWLIST"))
 	cfg.AutoMedia = envIsTrue("MCP_WHATSAPP_AUTO_MEDIA")
-	cfg.Quiet = envIsTrue("MCP_WHATSAPP_QUIET")
+	cfg.Quiet = !envIsFalse("MCP_WHATSAPP_QUIET")
 	cfg.Debug = envIsTrue("MCP_WHATSAPP_DEBUG")
 	cfg.WebhookURL = os.Getenv("MCP_WHATSAPP_WEBHOOK_URL")
 	cfg.MaxSendsPerMinute = envInt("MCP_WHATSAPP_MAX_SENDS_PER_MINUTE", 20)
@@ -83,6 +82,14 @@ func env(key, def string) string {
 func envIsTrue(key string) bool {
 	switch strings.ToLower(os.Getenv(key)) {
 	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+func envIsFalse(key string) bool {
+	switch strings.ToLower(os.Getenv(key)) {
+	case "0", "false", "no", "off":
 		return true
 	}
 	return false

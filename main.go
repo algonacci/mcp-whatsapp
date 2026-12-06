@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -47,6 +48,9 @@ func main() {
 				logf.Fatalf("digest MCP stopped: %v", err)
 			}
 			return
+		default:
+			// A typo must not open a second live WhatsApp connection with write tools.
+			logf.Fatalf("unknown command %q (use: pair, digest, or no argument to serve)", args[0])
 		}
 	}
 	runServe(cfg, logf)
@@ -117,7 +121,8 @@ func runPair(cfg Config, logf *log.Logger, phone string) error {
 		device = container.NewDevice()
 	}
 
-	client := whatsmeow.NewClient(device, newStderrLogger("whatsmeow", cfg.Debug))
+	// whatsmeow logs the raw QR payload (device secret) at debug level.
+	client := whatsmeow.NewClient(device, newStderrLogger("whatsmeow", false))
 	if client.Store.ID != nil {
 		logf.Printf("already paired as %s; nothing to do", client.Store.ID.User)
 		return nil
@@ -198,7 +203,9 @@ func sessionContainer(ctx context.Context, cfg Config, logf *log.Logger) (*sqlst
 	if err := mkdirPrivate(cfg.StoreDir); err != nil {
 		return nil, err
 	}
-	return sqlstore.New(ctx, "sqlite",
-		"file:"+cfg.StoreDir+"/session.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)",
-		newStderrLogger("database", false))
+	dsn, err := sqliteDSN(filepath.Join(cfg.StoreDir, "session.db"), "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+	if err != nil {
+		return nil, err
+	}
+	return sqlstore.New(ctx, "sqlite", dsn, newStderrLogger("database", false))
 }
