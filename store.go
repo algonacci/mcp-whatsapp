@@ -646,6 +646,32 @@ func (s *Store) DigestNeighbors(ctx context.Context, chatJID, anchorID string, b
 	return out, nil
 }
 
+// DeletedIDs returns which of ids are stored as deleted in the chat.
+func (s *Store) DeletedIDs(ctx context.Context, chatJID string, ids []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := []any{chatJID}
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM messages WHERE chat_jid = ? AND deleted = 1 AND id IN (?`+
+		strings.Repeat(", ?", len(ids)-1)+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
 // GetMessagesAround returns messages immediately before or after a timestamp
 // within a chat (used for message context).
 func (s *Store) GetMessagesAround(ctx context.Context, chatJID string, ts int64, before bool, limit int) ([]*MsgRow, error) {
@@ -810,6 +836,10 @@ func clampPage(limit, page *int) {
 	}
 	if *page < 0 {
 		*page = 0
+	}
+	// Keeps page*limit far from int overflow (a negative OFFSET reads page 0).
+	if *page > 1<<20 {
+		*page = 1 << 20
 	}
 }
 

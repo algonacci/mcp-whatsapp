@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func testStore(t *testing.T) *Store {
@@ -449,7 +453,11 @@ func TestDigestNeighbors(t *testing.T) {
 // URI delimiters in the store path must not drop mode=ro or redirect the open.
 func TestOpenStoreReadOnlyEscapesPath(t *testing.T) {
 	parent := t.TempDir()
-	dir := filepath.Join(parent, "a#b?c")
+	name := "a#b?c%41"
+	if runtime.GOOS == "windows" {
+		name = "a#b%41" // ? is not a valid Windows path character
+	}
+	dir := filepath.Join(parent, name)
 	s, err := OpenStore(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -482,5 +490,54 @@ func TestDigestScopeHonorsChatAllowlist(t *testing.T) {
 	}
 	if _, err := newDigestScope(s, cfg, "628120002"); err == nil {
 		t.Fatal("chat outside MCP_WHATSAPP_CHAT_ALLOWLIST was accepted")
+	}
+}
+
+// A revoked message must not come back through the quote of a surviving reply,
+// and an explicit zero context count means none.
+func TestDigestHidesRevokedQuotesAndHonorsZero(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	chat := "120363000000000001@g.us"
+	u := "628120011@s.whatsapp.net"
+	for _, m := range []*MsgRow{
+		{ID: "orig", ChatJID: chat, Sender: u, Content: "rahasia", Timestamp: 10, MessageType: "text", Deleted: true},
+		{ID: "kept", ChatJID: chat, Sender: u, Content: "masih ada", Timestamp: 20, MessageType: "text"},
+		{ID: "r1", ChatJID: chat, Sender: u, Content: "balas", Timestamp: 30, MessageType: "text", QuotedID: "orig", QuotedText: "rahasia"},
+		{ID: "r2", ChatJID: chat, Sender: u, Content: "balas lagi", Timestamp: 40, MessageType: "text", QuotedID: "kept", QuotedText: "masih ada"},
+	} {
+		if err := s.StoreMessage(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := &digestScope{store: s, jid: chat}
+	rows, err := s.ListDigestMessages(ctx, chat, "", "", "", 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := d.render(ctx, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range out {
+		if m["id"] == "r1" && m["quoted_text"] != nil {
+			t.Fatalf("revoked quote leaked: %v", m["quoted_text"])
+		}
+		if m["id"] == "r2" && m["quoted_text"] != "masih ada" {
+			t.Fatalf("quote of a surviving message was dropped: %v", m)
+		}
+	}
+
+	zero := 0
+	res, _, err := d.toolGetContext(ctx, nil, digestContextIn{MessageID: "r1", Before: &zero, After: &zero})
+	if err != nil || res.IsError {
+		t.Fatalf("get_context: %v %v", err, res)
+	}
+	var got struct{ Messages []map[string]any }
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Messages) != 1 || got.Messages[0]["id"] != "r1" {
+		t.Fatalf("zero context returned %d messages", len(got.Messages))
 	}
 }

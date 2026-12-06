@@ -1,0 +1,845 @@
+{
+  "schema": 1,
+  "id": "20261206-175718-136400",
+  "created_at": "2026-12-06T17:57:18.070190461Z",
+  "duration_ns": 167214238348,
+  "repository": "mcp-whatsapp",
+  "branch": "feat/offline-digest",
+  "target": {
+    "kind": "range",
+    "base": "72d41a6a64747a4c74451a6f13808cd6f4c9ecfe",
+    "head": "c443f1c9009060f9f60544a753b37629b82bdcc8",
+    "ref": "github !4 main...feat/offline-digest"
+  },
+  "profile": "general",
+  "mode": "full",
+  "reviewers": [
+    "logic",
+    "security",
+    "antiban",
+    "privacy"
+  ],
+  "adversarial": false,
+  "provider": {
+    "kind": "agent",
+    "base_url": "https://api.orvix.id/v1",
+    "model": "gpt-6-astra"
+  },
+  "change": {
+    "files": [
+      {
+        "path": "README.md",
+        "status": "modified",
+        "added": 26,
+        "removed": 0,
+        "symbols": [
+          "Register in an MCP client:"
+        ],
+        "risk": "low"
+      },
+      {
+        "path": "ROADMAP.md",
+        "status": "modified",
+        "added": 1,
+        "removed": 0,
+        "symbols": [
+          "Status vs the upstream feature backlog ([lharries/whatsapp-mcp](https://github.c"
+        ],
+        "risk": "low"
+      },
+      {
+        "path": "config.go",
+        "status": "modified",
+        "language": "Go",
+        "added": 16,
+        "removed": 0,
+        "symbols": [
+          "Config",
+          "LoadConfig",
+          "envInt",
+          "envIsFalse",
+          "envIsTrue"
+        ],
+        "risk": "low"
+      },
+      {
+        "path": "digest.go",
+        "status": "added",
+        "language": "Go",
+        "added": 158,
+        "removed": 0,
+        "symbols": [
+          "digestContextIn",
+          "digestListIn",
+          "digestScope",
+          "digestScope.registerTools",
+          "digestScope.toolChatInfo",
+          "digestScope.toolGetContext",
+          "digestScope.toolListMessages",
+          "newDigestScope",
+          "runDigest"
+        ],
+        "risk": "medium"
+      },
+      {
+        "path": "events.go",
+        "status": "modified",
+        "language": "Go",
+        "added": 3,
+        "removed": 1,
+        "symbols": [
+          "Handler.handleMessage"
+        ],
+        "risk": "low"
+      },
+      {
+        "path": "main.go",
+        "status": "modified",
+        "language": "Go",
+        "added": 44,
+        "removed": 11,
+        "symbols": [
+          "main",
+          "runPair",
+          "runServe",
+          "sessionContainer",
+          "stderrIsTTY"
+        ],
+        "risk": "low"
+      },
+      {
+        "path": "store.go",
+        "status": "modified",
+        "language": "Go",
+        "added": 166,
+        "removed": 12,
+        "symbols": [
+          "OpenStore",
+          "OpenStoreReadOnly",
+          "Store",
+          "Store.ChatStats",
+          "Store.DigestNeighbors",
+          "Store.GetMessagesAround",
+          "Store.ListDigestMessages",
+          "Store.ListMessages",
+          "Store.migrate",
+          "likeContains",
+          "sanitizeFTS",
+          "sqliteDSN"
+        ],
+        "risk": "medium"
+      },
+      {
+        "path": "store_test.go",
+        "status": "modified",
+        "language": "Go",
+        "added": 248,
+        "removed": 0,
+        "test": true,
+        "symbols": [
+          "TestChatStats",
+          "TestDigestNeighbors",
+          "TestDigestScopeHonorsChatAllowlist",
+          "TestListDigestMessages",
+          "TestNewDigestScope",
+          "TestOpenStoreReadOnly",
+          "TestOpenStoreReadOnlyEscapesPath",
+          "TestSearchUsesTokenPrefixNotSubstring",
+          "TestSenderNameJoin",
+          "ids",
+          "seedMessages"
+        ],
+        "risk": "low"
+      }
+    ],
+    "added": 662,
+    "removed": 24,
+    "source_files": 5,
+    "test_files": 1,
+    "risk": "medium"
+  },
+  "batches": [
+    {
+      "files": [
+        "digest.go",
+        "store.go",
+        "config.go",
+        "events.go",
+        "main.go",
+        "store_test.go"
+      ],
+      "related": [
+        "logger.go:15-19",
+        "logger.go:25-29",
+        "logger.go:33-37",
+        "media.go:19-32",
+        "snapshot.go:218-230",
+        "tools.go:238-242",
+        "tools.go:278-315",
+        "tools.go:331-386",
+        "tools.go:885-895"
+      ]
+    },
+    {
+      "files": [
+        "README.md",
+        "ROADMAP.md"
+      ],
+      "docs": true
+    }
+  ],
+  "reviewer_runs": [
+    {
+      "reviewer": "antiban",
+      "batch": 0,
+      "files": [
+        "digest.go",
+        "store.go",
+        "config.go",
+        "events.go",
+        "main.go",
+        "store_test.go"
+      ],
+      "model": "gpt-6.2-sol[medium]",
+      "status": "ok",
+      "attempts": 1,
+      "duration_ns": 18317536944,
+      "usage": {
+        "prompt_tokens": 42853,
+        "completion_tokens": 282,
+        "total_tokens": 43135
+      },
+      "findings": 0,
+      "agent": {
+        "name": "codex",
+        "runner": "acp",
+        "model": "gpt-6.2-sol[medium]"
+      }
+    },
+    {
+      "reviewer": "logic",
+      "batch": 0,
+      "files": [
+        "digest.go",
+        "store.go",
+        "config.go",
+        "events.go",
+        "main.go",
+        "store_test.go"
+      ],
+      "model": "gpt-6.2-sol[medium]",
+      "status": "ok",
+      "attempts": 1,
+      "duration_ns": 41541342021,
+      "usage": {
+        "prompt_tokens": 23849,
+        "completion_tokens": 1700,
+        "total_tokens": 25549
+      },
+      "findings": 4,
+      "agent": {
+        "name": "codex",
+        "runner": "acp",
+        "model": "gpt-6.2-sol[medium]"
+      }
+    },
+    {
+      "reviewer": "privacy",
+      "batch": 0,
+      "files": [
+        "digest.go",
+        "store.go",
+        "config.go",
+        "events.go",
+        "main.go",
+        "store_test.go"
+      ],
+      "model": "gpt-6.2-sol[medium]",
+      "status": "ok",
+      "attempts": 1,
+      "duration_ns": 148748312929,
+      "usage": {
+        "prompt_tokens": 60580,
+        "completion_tokens": 3556,
+        "total_tokens": 64136
+      },
+      "findings": 5,
+      "agent": {
+        "name": "codex",
+        "runner": "acp",
+        "model": "gpt-6.2-sol[medium]"
+      }
+    },
+    {
+      "reviewer": "security",
+      "batch": 0,
+      "files": [
+        "digest.go",
+        "store.go",
+        "config.go",
+        "events.go",
+        "main.go",
+        "store_test.go"
+      ],
+      "model": "gpt-6.2-sol[medium]",
+      "status": "ok",
+      "attempts": 1,
+      "duration_ns": 59268854460,
+      "usage": {
+        "prompt_tokens": 52502,
+        "completion_tokens": 1927,
+        "total_tokens": 54429
+      },
+      "findings": 2,
+      "agent": {
+        "name": "codex",
+        "runner": "acp",
+        "model": "gpt-6.2-sol[medium]"
+      }
+    }
+  ],
+  "analyzer_runs": [
+    {
+      "name": "builtin",
+      "status": "ok",
+      "findings": 0,
+      "duration_ns": 5711447
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-ad7aff45f5",
+      "fingerprint": "ad7aff45f5e94671",
+      "kind": "issue",
+      "category": "authorization",
+      "severity": "medium",
+      "title": "Digest allowlist treats distinct JID namespaces as the same chat",
+      "description": "A full phone JID in the read allowlist also authorizes a LID chat with the same user part. The digest can then return that other chat's history.",
+      "location": {
+        "file": "digest.go",
+        "line_start": 39,
+        "line_end": 43
+      },
+      "evidence": [
+        {
+          "type": "code",
+          "content": "scoped := jid.ToNonAD().String()",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "if !cfg.chatAllowed(scoped) {",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "return \u0026digestScope{store: store, jid: scoped}, nil",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "return c.ChatAllowlist[jidUserPart(chatJID)]",
+          "file": "config.go",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "// normalizes them to JID user parts (the bare number or group id).",
+          "file": "config.go",
+          "verified": true
+        },
+        {
+          "type": "reasoning",
+          "content": "Authorization compares only the user part, while the database query uses the entire JID. A phone JID and a LID with the same user part can identify different chats.",
+          "verified": false
+        }
+      ],
+      "reasoning": "Authorization compares only the user part, while the database query uses the entire JID. A phone JID and a LID with the same user part can identify different chats.",
+      "reproduction": "In a scope test, allow only a full phone JID and assert that the corresponding same-user-part LID is rejected. The scope constructor currently accepts it.",
+      "remediation": "Match full normalized JIDs on the read side. Normalize bare phone entries to the phone namespace, and require an explicit verified mapping before treating a LID as an alias.",
+      "confidence": 0.99,
+      "status": "evidence_matched",
+      "source": "ai",
+      "reporters": [
+        "privacy"
+      ],
+      "validation_log": [
+        "quoted code matched the repository"
+      ]
+    },
+    {
+      "id": "F-eb18981c9d",
+      "fingerprint": "eb18981c9d20604a",
+      "kind": "issue",
+      "category": "privacy",
+      "severity": "medium",
+      "title": "Digest exposes deleted message text through surviving replies",
+      "description": "The digest excludes deleted message rows, but it returns the original text if a surviving reply contains a stored copy of that text in quoted_text.",
+      "location": {
+        "file": "digest.go",
+        "line_start": 105,
+        "line_end": 114
+      },
+      "evidence": [
+        {
+          "type": "code",
+          "content": "rows, err := d.store.ListDigestMessages(ctx, d.jid, in.After, in.Before, in.Query, in.Limit, in.Page)",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "out = append(out, msgToMap(m))",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "`messages.deleted = 0`,",
+          "file": "store.go",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "out[\"quoted_text\"] = m.QuotedText",
+          "file": "tools.go",
+          "verified": true
+        },
+        {
+          "type": "reasoning",
+          "content": "The deletion filter applies to the reply's row. The renderer emits the stored quotation without checking whether the quoted message is still visible in the scoped chat. The context tool uses the same renderer.",
+          "verified": false
+        }
+      ],
+      "reasoning": "The deletion filter applies to the reply's row. The renderer emits the stored quotation without checking whether the quoted message is still visible in the scoped chat. The context tool uses the same renderer.",
+      "reproduction": "Store a message and a reply quoting it in the same chat, delete the original, then list the surviving reply. Its quoted_text still contains the deleted text.",
+      "remediation": "Resolve quoted text from a non-deleted source row in the scoped chat. Omit quoted text when the source cannot be verified.",
+      "confidence": 0.98,
+      "status": "evidence_matched",
+      "source": "ai",
+      "reporters": [
+        "privacy"
+      ],
+      "validation_log": [
+        "quoted code matched the repository"
+      ]
+    },
+    {
+      "id": "F-0b5cc1a897",
+      "fingerprint": "0b5cc1a897e12388",
+      "kind": "issue",
+      "category": "information disclosure",
+      "severity": "medium",
+      "title": "Digest responses can expose revoked text through surviving replies",
+      "description": "An MCP caller authorized to read the digest chat can receive the stored text of a revoked message if a surviving reply quoted it.",
+      "location": {
+        "file": "digest.go",
+        "line_start": 110,
+        "line_end": 114
+      },
+      "evidence": [
+        {
+          "type": "code",
+          "content": "\t\tout = append(out, msgToMap(m))",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "\treturn ok(map[string]any{\"chat_jid\": d.jid, \"messages\": out})",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "\t\t`messages.deleted = 0`,",
+          "file": "store.go",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "\tif m.QuotedText != \"\" {\n\t\tout[\"quoted_text\"] = m.QuotedText\n\t}",
+          "file": "tools.go",
+          "verified": true
+        },
+        {
+          "type": "reasoning",
+          "content": "The SQL filter checks the reply's deletion flag. The serializer then emits the reply's cached quote without consulting the quoted message's deletion flag. The context tool uses the same serializer.",
+          "verified": false
+        }
+      ],
+      "reasoning": "The SQL filter checks the reply's deletion flag. The serializer then emits the reply's cached quote without consulting the quoted message's deletion flag. The context tool uses the same serializer.",
+      "remediation": "Resolve quoted IDs within the scoped chat and suppress cached quote text when the original is deleted. Apply the same serialization rule to list and context responses.",
+      "confidence": 0.94,
+      "status": "evidence_matched",
+      "source": "ai",
+      "reporters": [
+        "security"
+      ],
+      "validation_log": [
+        "quoted code matched the repository"
+      ]
+    },
+    {
+      "id": "F-34168a7e40",
+      "fingerprint": "34168a7e408e7793",
+      "kind": "issue",
+      "category": "logic",
+      "severity": "medium",
+      "title": "Get context cannot request zero messages on either side",
+      "description": "Explicitly setting before or after to zero fetches up to five messages on that side. Callers cannot fetch just the anchor or request context in only one direction.",
+      "location": {
+        "file": "digest.go",
+        "line_start": 141,
+        "line_end": 145
+      },
+      "evidence": [
+        {
+          "type": "code",
+          "content": "\tbefore, err := d.store.DigestNeighbors(ctx, d.jid, target.ID, true, clampInt(in.Before, 5, 20))",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "\tafter, err := d.store.DigestNeighbors(ctx, d.jid, target.ID, false, clampInt(in.After, 5, 20))",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "\tif v \u003c= 0 {\n\t\treturn def\n\t}",
+          "file": "tools.go",
+          "verified": true
+        },
+        {
+          "type": "reasoning",
+          "content": "The integer fields decode omitted values and explicit zeroes identically, and clampInt replaces zero with the default of five.",
+          "verified": false
+        }
+      ],
+      "reasoning": "The integer fields decode omitted values and explicit zeroes identically, and clampInt replaces zero with the default of five.",
+      "reproduction": "Call get_context with an anchor that has neighbors and set both before and after to 0. The response includes neighbors and the anchor.",
+      "remediation": "Use optional integer fields, apply the default only when a field is omitted, and preserve explicit zero.",
+      "confidence": 0.98,
+      "status": "evidence_matched",
+      "source": "ai",
+      "reporters": [
+        "logic"
+      ],
+      "validation_log": [
+        "quoted code matched the repository"
+      ]
+    },
+    {
+      "id": "F-d3e856eeeb",
+      "fingerprint": "d3e856eeebd35521",
+      "kind": "issue",
+      "category": "privacy",
+      "severity": "medium",
+      "title": "Context returns adjacent messages when the caller requests zero",
+      "description": "An explicit zero for either context count falls back to five. A caller requesting only the anchor receives up to ten additional messages from the scoped chat.",
+      "location": {
+        "file": "digest.go",
+        "line_start": 141,
+        "line_end": 145
+      },
+      "evidence": [
+        {
+          "type": "code",
+          "content": "before, err := d.store.DigestNeighbors(ctx, d.jid, target.ID, true, clampInt(in.Before, 5, 20))",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "after, err := d.store.DigestNeighbors(ctx, d.jid, target.ID, false, clampInt(in.After, 5, 20))",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "if v \u003c= 0 {\n\t\treturn def",
+          "file": "tools.go",
+          "verified": true
+        },
+        {
+          "type": "reasoning",
+          "content": "Both request fields use int, so omission and an explicit zero produce the same value. The clamp then expands that value to five messages.",
+          "verified": false
+        }
+      ],
+      "reasoning": "Both request fields use int, so omission and an explicit zero produce the same value. The clamp then expands that value to five messages.",
+      "reproduction": "Call get_context with a valid anchor and both before and after set to zero in a chat with neighboring messages. The result includes those neighbors.",
+      "remediation": "Track whether each count was supplied. Apply the default only to omitted counts, honor explicit zero, and reject negative values.",
+      "confidence": 1,
+      "status": "evidence_matched",
+      "source": "ai",
+      "reporters": [
+        "privacy"
+      ],
+      "validation_log": [
+        "quoted code matched the repository"
+      ]
+    },
+    {
+      "id": "F-0db980074b",
+      "fingerprint": "0db980074ba43367",
+      "kind": "issue",
+      "category": "privacy",
+      "severity": "medium",
+      "title": "Digest puts the scoped phone number or JID in the process command line",
+      "description": "The new CLI accepts the chat identifier as a command-line argument for a long-running server. On hosts that expose process arguments to other local users, those users can read the identifier.",
+      "location": {
+        "file": "main.go",
+        "line_start": 44,
+        "line_end": 47
+      },
+      "evidence": [
+        {
+          "type": "code",
+          "content": "chat := digestFlags.String(\"chat\", \"\", \"chat to scope reads to (phone number or chat JID, e.g. a …@g.us group)\")",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "digestFlags.Parse(args[1:])",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "if err := runDigest(cfg, *chat, logf); err != nil {",
+          "verified": true
+        },
+        {
+          "type": "reasoning",
+          "content": "The supplied identifier remains in the process argument vector while the digest serves MCP requests. Store directory permissions do not protect the argument vector.",
+          "verified": false
+        }
+      ],
+      "reasoning": "The supplied identifier remains in the process argument vector while the digest serves MCP requests. Store directory permissions do not protect the argument vector.",
+      "reproduction": "Start the digest with a synthetic chat identifier and inspect the process command line from another local account on a host where process arguments are visible.",
+      "remediation": "Use a private configuration file or a dedicated inherited file descriptor for the chat identifier so it stays out of the command line.",
+      "confidence": 0.99,
+      "status": "evidence_matched",
+      "source": "ai",
+      "reporters": [
+        "privacy"
+      ],
+      "validation_log": [
+        "quoted code matched the repository"
+      ]
+    },
+    {
+      "id": "F-2401b23246",
+      "fingerprint": "2401b23246ea71bd",
+      "kind": "issue",
+      "category": "information disclosure",
+      "severity": "medium",
+      "title": "Verbose protocol logs expose chats outside the read allowlist",
+      "description": "With MCP_WHATSAPP_DEBUG enabled, a reader of captured stderr can see WhatsApp identifiers and protocol payloads from chats excluded by MCP_WHATSAPP_CHAT_ALLOWLIST. The live client logs incoming protocol nodes before MCP tool authorization applies.",
+      "location": {
+        "file": "main.go",
+        "line_start": 83,
+        "line_end": 83
+      },
+      "evidence": [
+        {
+          "type": "code",
+          "content": "\tclient := whatsmeow.NewClient(device, newStderrLogger(\"whatsmeow\", cfg.Debug))",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "\tcfg.Debug = envIsTrue(\"MCP_WHATSAPP_DEBUG\")",
+          "file": "config.go",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "\treturn \u0026stderrLogger{module: module, debug: debug}",
+          "file": "logger.go",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "\tif !h.cfg.Quiet {",
+          "file": "events.go",
+          "verified": true
+        },
+        {
+          "type": "reasoning",
+          "content": "The dependency's receive logger inherits the debug flag and formats incoming protocol nodes to stderr. The quiet setting only gates the handler's message previews. A deployment can therefore suppress previews and still disclose excluded-chat identities to anyone who can read its logs.",
+          "verified": false
+        }
+      ],
+      "reasoning": "The dependency's receive logger inherits the debug flag and formats incoming protocol nodes to stderr. The quiet setting only gates the handler's message previews. A deployment can therefore suppress previews and still disclose excluded-chat identities to anyone who can read its logs.",
+      "remediation": "Use an allowlisted diagnostic logger that records event types and error codes while omitting protocol payloads, chat identifiers, and credentials.",
+      "confidence": 0.95,
+      "status": "evidence_matched",
+      "source": "ai",
+      "reporters": [
+        "security"
+      ],
+      "validation_log": [
+        "quoted code matched the repository"
+      ]
+    },
+    {
+      "id": "F-9438c64841",
+      "fingerprint": "9438c648416e25b3",
+      "kind": "issue",
+      "category": "read-only storage",
+      "severity": "medium",
+      "title": "Digest reads can create SQLite sidecar files",
+      "description": "Digest opens the main database in read-only mode, but reading a WAL-mode database can still create its WAL and shared-memory sidecars in a writable store directory. On a read-only mount, a standalone WAL-mode database without those sidecars can fail to read.",
+      "location": {
+        "file": "store.go",
+        "line_start": 97,
+        "line_end": 113
+      },
+      "evidence": [
+        {
+          "type": "code",
+          "content": "// OpenStoreReadOnly opens the message database without creating, migrating, or",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "\tdsn, err := sqliteDSN(path, \"mode=ro\u0026_query_only=1\u0026_pragma=busy_timeout(5000)\")",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "\tdsn, err := sqliteDSN(filepath.Join(dir, \"messages.db\"), \"_pragma=busy_timeout(5000)\u0026_pragma=journal_mode(WAL)\u0026_pragma=foreign_keys(0)\")",
+          "verified": true
+        },
+        {
+          "type": "reasoning",
+          "content": "SQLite's read-only flag protects the main database file. WAL readers still need access to the WAL and shared-memory files, and SQLite can create them when the directory permits it.",
+          "verified": false
+        },
+        {
+          "type": "code",
+          "content": "// writing anything. Used by the offline digest surface, which must never touch",
+          "verified": true
+        },
+        {
+          "type": "reasoning",
+          "content": "Read-only mode applies to the database file and query_only blocks SQL changes. In WAL mode the SQLite filesystem layer can still open or create a writable shared-memory index when directory permissions allow it.",
+          "verified": false
+        }
+      ],
+      "reasoning": "SQLite's read-only flag protects the main database file. WAL readers still need access to the WAL and shared-memory files, and SQLite can create them when the directory permits it.",
+      "reproduction": "Close the last writer to a WAL-mode store so its sidecars are removed. Start digest and call chat_info while the store directory is writable. Repeat with only messages.db present in a read-only directory.",
+      "remediation": "Define whether digest reads a live WAL database or a standalone snapshot. Document the sidecar requirements for live reads, or use a consistent snapshot when the store directory must remain untouched.",
+      "confidence": 0.98,
+      "status": "evidence_matched",
+      "source": "ai",
+      "reporters": [
+        "logic",
+        "privacy"
+      ],
+      "validation_log": [
+        "quoted code matched the repository",
+        "quoted code matched the repository",
+        "also reported by privacy (agreement does not change status)"
+      ]
+    },
+    {
+      "id": "F-5f3558d3a0",
+      "fingerprint": "5f3558d3a0ce4dc7",
+      "kind": "issue",
+      "category": "pagination",
+      "severity": "medium",
+      "title": "Large digest page numbers wrap the offset and return earlier messages",
+      "description": "Both digest query paths multiply the page number by the limit in an unchecked Go int. A sufficiently large page can return messages from page zero instead of an empty page or an input error.",
+      "location": {
+        "file": "store.go",
+        "line_start": 588,
+        "line_end": 602
+      },
+      "evidence": [
+        {
+          "type": "code",
+          "content": "\t\t\tftsArgs = append(ftsArgs, limit, page*limit)",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "\targs = append(args, limit, page*limit)",
+          "verified": true
+        },
+        {
+          "type": "reasoning",
+          "content": "The page clamp leaves large positive values unchanged. If multiplication overflows to a negative offset, SQLite treats that offset as zero.",
+          "verified": false
+        }
+      ],
+      "reasoning": "The page clamp leaves large positive values unchanged. If multiplication overflows to a negative offset, SQLite treats that offset as zero.",
+      "reproduction": "On a 64-bit build, call digest list_messages on a nonempty chat with limit 4 and page 2305843009213693952. The offset wraps negative and SQLite returns the first page.",
+      "remediation": "Compute the checked offset once and reuse it in both query paths. Reject a page whose offset cannot be represented.",
+      "confidence": 0.99,
+      "status": "evidence_matched",
+      "source": "ai",
+      "reporters": [
+        "logic"
+      ],
+      "validation_log": [
+        "quoted code matched the repository"
+      ]
+    },
+    {
+      "id": "F-acbb5cc89e",
+      "fingerprint": "acbb5cc89e629c84",
+      "kind": "issue",
+      "category": "portability",
+      "severity": "medium",
+      "title": "Read-only path test uses a directory name Windows rejects",
+      "description": "The new test fails during setup on Windows, before it exercises URI escaping or read-only behavior.",
+      "location": {
+        "file": "store_test.go",
+        "line_start": 452,
+        "line_end": 455
+      },
+      "evidence": [
+        {
+          "type": "code",
+          "content": "\tdir := filepath.Join(parent, \"a#b?c\")",
+          "verified": true
+        },
+        {
+          "type": "code",
+          "content": "\ts, err := OpenStore(dir)",
+          "verified": true
+        },
+        {
+          "type": "reasoning",
+          "content": "Windows disallows a question mark in directory names. OpenStore attempts to create the directory before opening SQLite.",
+          "verified": false
+        }
+      ],
+      "reasoning": "Windows disallows a question mark in directory names. OpenStore attempts to create the directory before opening SQLite.",
+      "reproduction": "Run TestOpenStoreReadOnlyEscapesPath on Windows.",
+      "remediation": "Use URI-sensitive characters that are valid on Windows, such as # and %, in the filesystem test. Exercise question-mark escaping separately or on platforms that accept it.",
+      "confidence": 0.99,
+      "status": "evidence_matched",
+      "source": "ai",
+      "reporters": [
+        "logic"
+      ],
+      "validation_log": [
+        "quoted code matched the repository"
+      ]
+    }
+  ],
+  "quality_gate": {
+    "status": "pass",
+    "reasons": [
+      "all configured thresholds met"
+    ],
+    "verified": {
+      "medium": 10
+    },
+    "unverified": {}
+  },
+  "incomplete": [],
+  "complete": true,
+  "usage": {
+    "prompt_tokens": 179784,
+    "completion_tokens": 7465,
+    "total_tokens": 187249
+  }
+}

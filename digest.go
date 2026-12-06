@@ -98,8 +98,8 @@ type digestListIn struct {
 
 type digestContextIn struct {
 	MessageID string `json:"message_id" jsonschema:"message ID to anchor around"`
-	Before    int    `json:"before,omitempty" jsonschema:"messages before the anchor (default 5, max 20)"`
-	After     int    `json:"after,omitempty" jsonschema:"messages after the anchor (default 5, max 20)"`
+	Before    *int   `json:"before,omitempty" jsonschema:"messages before the anchor (default 5, 0 for none, max 20)"`
+	After     *int   `json:"after,omitempty" jsonschema:"messages after the anchor (default 5, 0 for none, max 20)"`
 }
 
 func (d *digestScope) toolListMessages(ctx context.Context, _ *mcp.CallToolRequest, in digestListIn) (*mcp.CallToolResult, any, error) {
@@ -107,11 +107,48 @@ func (d *digestScope) toolListMessages(ctx context.Context, _ *mcp.CallToolReque
 	if err != nil {
 		return fail("database error: %v", err)
 	}
-	out := make([]map[string]any, 0, len(rows))
-	for _, m := range rows {
-		out = append(out, msgToMap(m))
+	out, err := d.render(ctx, rows)
+	if err != nil {
+		return fail("database error: %v", err)
 	}
 	return ok(map[string]any{"chat_jid": d.jid, "messages": out})
+}
+
+// render drops quoted_text whose source message was deleted, so a revoked
+// message cannot be read back through a reply that quoted it.
+func (d *digestScope) render(ctx context.Context, rows []*MsgRow) ([]map[string]any, error) {
+	var quoted []string
+	for _, m := range rows {
+		if m.QuotedID != "" {
+			quoted = append(quoted, m.QuotedID)
+		}
+	}
+	deleted, err := d.store.DeletedIDs(ctx, d.jid, quoted)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, 0, len(rows))
+	for _, m := range rows {
+		r := msgToMap(m)
+		if deleted[m.QuotedID] {
+			delete(r, "quoted_text")
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// contextCount defaults an omitted count to 5 and keeps an explicit 0.
+func contextCount(v *int) int {
+	switch {
+	case v == nil:
+		return 5
+	case *v < 0:
+		return 0
+	case *v > 20:
+		return 20
+	}
+	return *v
 }
 
 func (d *digestScope) toolChatInfo(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
@@ -138,21 +175,21 @@ func (d *digestScope) toolGetContext(ctx context.Context, _ *mcp.CallToolRequest
 	if target == nil || target.Deleted {
 		return fail("message %s not found in the scoped chat", in.MessageID)
 	}
-	before, err := d.store.DigestNeighbors(ctx, d.jid, target.ID, true, clampInt(in.Before, 5, 20))
+	var before, after []*MsgRow
+	if n := contextCount(in.Before); n > 0 {
+		if before, err = d.store.DigestNeighbors(ctx, d.jid, target.ID, true, n); err != nil {
+			return fail("database error: %v", err)
+		}
+	}
+	if n := contextCount(in.After); n > 0 {
+		if after, err = d.store.DigestNeighbors(ctx, d.jid, target.ID, false, n); err != nil {
+			return fail("database error: %v", err)
+		}
+	}
+	rows := append(append(before, target), after...)
+	out, err := d.render(ctx, rows)
 	if err != nil {
 		return fail("database error: %v", err)
-	}
-	after, err := d.store.DigestNeighbors(ctx, d.jid, target.ID, false, clampInt(in.After, 5, 20))
-	if err != nil {
-		return fail("database error: %v", err)
-	}
-	out := make([]map[string]any, 0, len(before)+1+len(after))
-	for _, m := range before {
-		out = append(out, msgToMap(m))
-	}
-	out = append(out, msgToMap(target))
-	for _, m := range after {
-		out = append(out, msgToMap(m))
 	}
 	return ok(map[string]any{"chat_jid": d.jid, "messages": out})
 }
