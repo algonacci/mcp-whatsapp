@@ -27,8 +27,24 @@ type Handler struct {
 
 	limiter sendLimiter
 
+	clientMu sync.RWMutex
+
 	netMu   sync.RWMutex
 	netConn waNet
+}
+
+// wa is the local whatsmeow client: device store and message builders. Its
+// network methods are only reached through h.net().
+func (h *Handler) wa() *whatsmeow.Client {
+	h.clientMu.RLock()
+	defer h.clientMu.RUnlock()
+	return h.client
+}
+
+func (h *Handler) setClient(c *whatsmeow.Client) {
+	h.clientMu.Lock()
+	h.client = c
+	h.clientMu.Unlock()
 }
 
 // claimSendSlot enforces the per-minute send budget atomically.
@@ -56,7 +72,7 @@ type extracted struct {
 }
 
 func (h *Handler) Register() {
-	h.client.AddEventHandler(func(raw any) {
+	h.wa().AddEventHandler(func(raw any) {
 		switch evt := raw.(type) {
 		case *events.Message:
 			h.handleMessage(evt)
@@ -448,8 +464,8 @@ func firstCaption(msg *waE2E.Message) string {
 // --- identity resolution ---
 
 func (h *Handler) ownJID() types.JID {
-	if h.client.Store != nil && h.client.Store.ID != nil {
-		return h.client.Store.ID.ToNonAD() // strip the linked-device suffix
+	if h.wa().Store != nil && h.wa().Store.ID != nil {
+		return h.wa().Store.ID.ToNonAD() // strip the linked-device suffix
 	}
 	return types.EmptyJID
 }
@@ -471,8 +487,8 @@ func (h *Handler) resolvePN(ctx context.Context, jid, alt types.JID) string {
 	if alt.Server == types.DefaultUserServer && alt.User != "" {
 		return alt.ToNonAD().String()
 	}
-	if h.client.Store != nil && h.client.Store.LIDs != nil {
-		if pn, err := h.client.Store.LIDs.GetPNForLID(ctx, jid); err == nil && pn.User != "" {
+	if h.wa().Store != nil && h.wa().Store.LIDs != nil {
+		if pn, err := h.wa().Store.LIDs.GetPNForLID(ctx, jid); err == nil && pn.User != "" {
 			return pn.ToNonAD().String()
 		}
 	}
@@ -494,7 +510,7 @@ func (h *Handler) senderName(ctx context.Context, senderJID, pushName string) st
 		return ""
 	}
 	if jid, err := types.ParseJID(senderJID); err == nil {
-		if contact, err := h.client.Store.Contacts.GetContact(ctx, jid); err == nil {
+		if contact, err := h.wa().Store.Contacts.GetContact(ctx, jid); err == nil {
 			for _, candidate := range []string{contact.FullName, contact.FirstName, contact.BusinessName, contact.PushName} {
 				if candidate != "" {
 					return candidate

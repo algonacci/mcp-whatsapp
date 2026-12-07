@@ -91,11 +91,20 @@ func runServe(cfg Config, logf *log.Logger) {
 	go func() {
 		defer close(roleDone)
 		handler.runRole(roleCtx, storeRolePaths(cfg.StoreDir), defaultRoleConfig(), leaderHooks{
-			local:    client,
+			reload: func() {
+				if client.Store.ID != nil {
+					return
+				}
+				if d, err := container.GetFirstDevice(ctx); err == nil && d.ID != nil {
+					client = whatsmeow.NewClient(d, newStderrLogger("whatsmeow", cfg.Debug))
+					handler.setClient(client)
+				}
+			},
+			local:    func() waNet { return client },
 			paired:   func() bool { return client.Store.ID != nil },
-			connect:  client.Connect,
+			connect:  func() error { return client.Connect() },
 			register: handler.Register,
-			stop:     client.Disconnect,
+			stop:     func() { client.Disconnect() },
 		})
 	}()
 

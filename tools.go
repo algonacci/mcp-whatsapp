@@ -256,7 +256,7 @@ func (h *Handler) guarded(recipientUser string) string {
 		return "server is in read-only mode (MCP_WHATSAPP_READONLY=1)"
 	}
 	if !h.net().IsConnected() {
-		return "not connected to WhatsApp; pair first with `mcp-whatsapp pair`"
+		return "not connected to WhatsApp (still starting, or not paired: run `mcp-whatsapp pair`)"
 	}
 	if !h.cfg.allowed(recipientUser) {
 		return "recipient not allowed by MCP_WHATSAPP_ALLOWLIST"
@@ -496,7 +496,7 @@ func (h *Handler) toolGetGroupInfo(ctx context.Context, req *mcp.CallToolRequest
 		return fail("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
 	}
 	if !h.net().IsConnected() {
-		return fail("not connected to WhatsApp; pair first with `mcp-whatsapp pair`")
+		return fail("not connected to WhatsApp (still starting, or not paired: run `mcp-whatsapp pair`)")
 	}
 	info, err := h.net().GetGroupInfo(ctx, j)
 	if err != nil {
@@ -532,7 +532,7 @@ func (h *Handler) toolMarkRead(ctx context.Context, req *mcp.CallToolRequest, in
 		return fail("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
 	}
 	if !h.net().IsConnected() {
-		return fail("not connected to WhatsApp; pair first with `mcp-whatsapp pair`")
+		return fail("not connected to WhatsApp (still starting, or not paired: run `mcp-whatsapp pair`)")
 	}
 	if len(in.MessageIDs) > 50 {
 		in.MessageIDs = in.MessageIDs[:50]
@@ -599,7 +599,7 @@ func (h *Handler) toolReactMessage(ctx context.Context, req *mcp.CallToolRequest
 	if err != nil {
 		return fail("cannot resolve message author: %v", err)
 	}
-	resp, err := h.net().SendMessage(ctx, j, h.client.BuildReaction(j, sender, in.MessageID, in.Emoji))
+	resp, err := h.net().SendMessage(ctx, j, h.wa().BuildReaction(j, sender, in.MessageID, in.Emoji))
 	if err != nil {
 		return fail("failed to send reaction: %v", err)
 	}
@@ -626,7 +626,7 @@ func (h *Handler) toolScreenshot(ctx context.Context, req *mcp.CallToolRequest, 
 	}
 	own := ""
 	connected := h.net().IsConnected()
-	if h.client != nil {
+	if h.wa() != nil {
 		own = h.ownJID().User
 	}
 

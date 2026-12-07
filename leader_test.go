@@ -80,7 +80,8 @@ func TestLeaderElectionAndTakeover(t *testing.T) {
 	var connectTimes []time.Time
 	hooks := func() leaderHooks {
 		return leaderHooks{
-			local:  &fakeNet{connected: true},
+			reload: func() {},
+			local:  func() waNet { return &fakeNet{connected: true} },
 			paired: func() bool { return true },
 			connect: func() error {
 				mu.Lock()
@@ -340,6 +341,11 @@ func TestNetworkCallsOnlyThroughRole(t *testing.T) {
 				if inner, ok := sel.X.(*ast.SelectorExpr); ok && inner.Sel.Name == "client" && network[sel.Sel.Name] {
 					t.Errorf("%s: %s calls client.%s directly", fset.Position(sel.Pos()), fn.Name.Name, sel.Sel.Name)
 				}
+				if call, ok := sel.X.(*ast.CallExpr); ok && network[sel.Sel.Name] {
+					if f, ok := call.Fun.(*ast.SelectorExpr); ok && f.Sel.Name == "wa" {
+						t.Errorf("%s: %s calls wa().%s directly", fset.Position(sel.Pos()), fn.Name.Name, sel.Sel.Name)
+					}
+				}
 				if sel.Sel.Name == "Connect" && fn.Name.Name != "runPair" && fn.Name.Name != "runServe" {
 					t.Errorf("%s: %s references Connect", fset.Position(sel.Pos()), fn.Name.Name)
 				}
@@ -347,5 +353,82 @@ func TestNetworkCallsOnlyThroughRole(t *testing.T) {
 			})
 			return false
 		})
+	}
+}
+
+// A server that loaded an unpaired device while pair held the lock must
+// connect once pairing has finished and it becomes leader.
+func TestLeaderReloadsDevicePairedMeanwhile(t *testing.T) {
+	paired := false
+	var connects atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	h := testHandler(Config{})
+	go func() {
+		defer close(done)
+		h.runRole(ctx, storeRolePaths(shortTempDir(t)), roleConfig{jitter: func() time.Duration { return time.Millisecond }}, leaderHooks{
+			reload:   func() { paired = true },
+			local:    func() waNet { return &fakeNet{} },
+			paired:   func() bool { return paired },
+			connect:  func() error { connects.Add(1); return nil },
+			register: func() {},
+			stop:     func() {},
+		})
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for connects.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if connects.Load() != 1 {
+		t.Fatalf("connects = %d, want 1 after reload found a paired device", connects.Load())
+	}
+}
+
+// A send whose leader vanished mid-request is never retried: a new leader
+// could not tell it already went out.
+func TestSendIsNotRetriedAfterLeaderLoss(t *testing.T) {
+	sock := filepath.Join(shortTempDir(t), "leader.sock")
+	ln, err := listenLeader(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var accepted atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			bufio.NewReader(c).ReadString('\n')
+			c.Close()
+		}
+	}()
+	_, err = (&remoteNet{sock: sock}).SendMessage(context.Background(), anyRecipient, &waE2E.Message{Conversation: proto.String("x")})
+	if err == nil || !strings.Contains(err.Error(), "may or may not") {
+		t.Fatalf("err = %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if accepted.Load() != 1 {
+		t.Fatalf("send delivered %d times, want 1", accepted.Load())
+	}
+}
+
+// A forwarded download is resolved from the leader's own store and its chat
+// allowlist; keys supplied by the follower are ignored.
+func TestForwardedDownloadUsesLeaderStoreAndAllowlist(t *testing.T) {
+	h, _, sock := leaderWithSocket(t, Config{ChatAllowlist: parseAllowlist("628120001")})
+	h.store = testStore(t)
+	r := &remoteNet{sock: sock}
+	blocked := &MediaDownloader{ChatJID: "628120002@s.whatsapp.net", MsgID: "m", MediaKey: []byte("k")}
+	if _, err := r.Download(context.Background(), blocked); err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Fatalf("blocked chat download err = %v", err)
+	}
+	unknown := &MediaDownloader{ChatJID: "628120001@s.whatsapp.net", MsgID: "nope", MediaKey: []byte("forged")}
+	if _, err := r.Download(context.Background(), unknown); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("unknown message download err = %v", err)
 	}
 }

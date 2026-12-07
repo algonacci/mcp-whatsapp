@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"os"
@@ -67,7 +68,8 @@ func defaultRoleConfig() roleConfig {
 
 // leaderHooks are what becoming leader does besides serving forwarded calls.
 type leaderHooks struct {
-	local    waNet
+	reload   func() // re-reads the device: pairing may have finished while we were a follower
+	local    func() waNet
 	paired   func() bool
 	connect  func() error
 	register func()
@@ -104,7 +106,8 @@ func (h *Handler) runRole(ctx context.Context, p rolePaths, rc roleConfig, hooks
 func (h *Handler) lead(ctx context.Context, p rolePaths, rc roleConfig, hooks leaderHooks, lock *os.File) {
 	defer lock.Close()
 	h.limiter.load(p.sends)
-	h.setNet(hooks.local)
+	hooks.reload()
+	h.setNet(hooks.local())
 	hooks.register()
 
 	ln, err := listenLeader(p.sock)
@@ -250,20 +253,32 @@ type rpcServer struct {
 	seen map[string]*rpcEntry // request ID → result, so a retried call runs once
 }
 
+const (
+	maxRPCConns   = 32
+	maxRPCRequest = 256 << 20 // largest media upload plus base64 overhead
+)
+
 func (s *rpcServer) serve(ln net.Listener) {
+	slots := make(chan struct{}, maxRPCConns)
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
-		go s.handle(c)
+		select {
+		case slots <- struct{}{}:
+			go func() { defer func() { <-slots }(); s.handle(c) }()
+		default:
+			c.Close()
+		}
 	}
 }
 
 func (s *rpcServer) handle(c net.Conn) {
 	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(6 * time.Minute))
 	var req rpcRequest
-	if err := json.NewDecoder(bufio.NewReader(c)).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(c, maxRPCRequest)).Decode(&req); err != nil {
 		return
 	}
 	resp := s.once(req)
@@ -328,15 +343,29 @@ func (s *rpcServer) exec(req rpcRequest) rpcResponse {
 		}
 		return rpcResponse{Upload: &uploadWire{r.URL, r.DirectPath, r.Handle, r.ObjectID, r.MediaKey, r.FileEncSHA256, r.FileSHA256, r.FileLength}}
 	case "download":
-		if req.Download == nil {
-			return rpcResponse{Error: "download: missing media"}
+		if req.Download == nil || req.Download.ChatJID == "" || req.Download.MsgID == "" {
+			return rpcResponse{Error: "download: missing chat or message ID"}
 		}
-		data, err := n.Download(ctx, req.Download)
+		if !h.cfg.chatAllowed(req.Download.ChatJID) {
+			return rpcResponse{Error: "leader: chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST"}
+		}
+		msg, err := h.store.GetMediaInfo(ctx, req.Download.ChatJID, req.Download.MsgID)
+		if err != nil || msg == nil {
+			return rpcResponse{Error: "download: message not found in the leader's store"}
+		}
+		d, err := buildDownloader(msg)
+		if err != nil {
+			return fail(err)
+		}
+		data, err := n.Download(ctx, d)
 		if err != nil {
 			return fail(err)
 		}
 		return rpcResponse{Data: data}
 	case "markread":
+		if len(req.IDs) == 0 || len(req.IDs) > 50 {
+			return rpcResponse{Error: "markread: 1 to 50 message IDs"}
+		}
 		if !h.cfg.chatAllowed(req.Chat.String()) {
 			return rpcResponse{Error: "leader: chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST"}
 		}
@@ -371,14 +400,21 @@ func newRequestID() string {
 	return hex.EncodeToString(b)
 }
 
-// call sends one request; a transport failure after the request may have been
-// delivered is retried once with the same ID, which the leader deduplicates.
+// idempotentOps may be retried even if a leader died mid-request; anything
+// that acts on WhatsApp is not, since a new leader cannot know it already ran.
+var idempotentOps = map[string]bool{"connected": true, "groupinfo": true, "download": true}
+
+// call sends one request. Retries reuse the ID, which the leader deduplicates.
 func (r *remoteNet) call(ctx context.Context, req rpcRequest, timeout time.Duration) (rpcResponse, error) {
 	if req.ID == "" {
 		req.ID = newRequestID()
 	}
+	attempts := 1
+	if idempotentOps[req.Op] {
+		attempts = 2
+	}
 	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < attempts; attempt++ {
 		resp, sent, err := r.roundTrip(ctx, req, timeout)
 		if err == nil {
 			if resp.Error != "" {
@@ -392,6 +428,9 @@ func (r *remoteNet) call(ctx context.Context, req rpcRequest, timeout time.Durat
 		lastErr = err
 		time.Sleep(300 * time.Millisecond)
 	}
+	if !idempotentOps[req.Op] {
+		return rpcResponse{}, fmt.Errorf("leader stopped answering mid-request; the %s may or may not have happened, check before retrying", req.Op)
+	}
 	return rpcResponse{}, fmt.Errorf("leader did not answer: %v", lastErr)
 }
 
@@ -404,6 +443,8 @@ func (r *remoteNet) roundTrip(ctx context.Context, req rpcRequest, timeout time.
 		return rpcResponse{}, false, err
 	}
 	defer c.Close()
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
 	if dl, ok := ctx.Deadline(); ok {
 		_ = c.SetDeadline(dl)
 	}
@@ -490,6 +531,7 @@ func (l *sendLimiter) load(path string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.path = path
+	l.times = nil // the persisted window already holds this process's forwarded sends
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return
@@ -523,13 +565,17 @@ func (l *sendLimiter) claim(limit int) bool {
 		return false
 	}
 	l.times = append(l.times, now)
-	l.save()
+	if err := l.save(); err != nil {
+		l.times = l.times[:len(l.times)-1]
+		return false
+	}
 	return true
 }
 
-func (l *sendLimiter) save() {
+// save fails closed: an unrecorded send would let the next leader reuse it.
+func (l *sendLimiter) save() error {
 	if l.path == "" {
-		return
+		return nil
 	}
 	ns := make([]int64, len(l.times))
 	for i, t := range l.times {
@@ -537,7 +583,8 @@ func (l *sendLimiter) save() {
 	}
 	data, _ := json.Marshal(ns)
 	tmp := l.path + ".tmp"
-	if os.WriteFile(tmp, data, 0600) == nil {
-		_ = os.Rename(tmp, l.path)
+	if err := os.WriteFile(tmp, data, 0600); err != nil {
+		return err
 	}
+	return os.Rename(tmp, l.path)
 }
