@@ -165,6 +165,10 @@ func runPair(cfg Config, logf *log.Logger, phone string) error {
 	if err != nil {
 		return fmt.Errorf("failed to prepare QR channel: %v", err)
 	}
+	if wait := 30*time.Second - time.Since(readLastConnect(lock)); wait > 0 {
+		return fmt.Errorf("a WhatsApp connection was opened moments ago; retry in %s", wait.Round(time.Second))
+	}
+	writeLastConnect(lock, time.Now())
 	if err := client.Connect(); err != nil {
 		return fmt.Errorf("failed to connect: %v", err)
 	}

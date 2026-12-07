@@ -472,3 +472,17 @@ func TestReadsAreNotCached(t *testing.T) {
 		t.Fatalf("cached %d read results", len(s.seen))
 	}
 }
+
+// A send the leader refuses must not use up the shared budget.
+func TestRefusedReactionKeepsBudget(t *testing.T) {
+	_, fake, sock := leaderWithSocket(t, Config{ChatAllowlist: parseAllowlist("628120009"), MaxSendsPerMinute: 1})
+	r := &remoteNet{sock: sock}
+	react := &waE2E.Message{ReactionMessage: &waE2E.ReactionMessage{Text: proto.String("👍")}}
+	_, _ = r.SendMessage(context.Background(), anyRecipient, react)
+	if _, err := r.SendMessage(context.Background(), anyRecipient, &waE2E.Message{Conversation: proto.String("x")}); err != nil {
+		t.Fatalf("send after refused reaction: %v", err)
+	}
+	if fake.sends.Load() != 1 {
+		t.Fatalf("sends = %d", fake.sends.Load())
+	}
+}

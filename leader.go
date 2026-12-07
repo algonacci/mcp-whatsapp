@@ -321,15 +321,15 @@ func (s *rpcServer) exec(req rpcRequest) rpcResponse {
 	case "connected":
 		return rpcResponse{Connected: n.IsConnected()}
 	case "send":
-		if guard := h.guarded(req.To.User); guard != "" {
-			return rpcResponse{Error: "leader: " + guard}
-		}
 		msg := &waE2E.Message{}
 		if err := proto.Unmarshal(req.Message, msg); err != nil {
 			return fail(err)
 		}
 		if msg.GetReactionMessage() != nil && !h.cfg.chatAllowed(req.To.String()) {
 			return rpcResponse{Error: "leader: chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST"}
+		}
+		if guard := h.guarded(req.To.User); guard != "" { // claims a budget slot, so it runs last
+			return rpcResponse{Error: "leader: " + guard}
 		}
 		r, err := n.SendMessage(ctx, req.To, msg)
 		if err != nil {

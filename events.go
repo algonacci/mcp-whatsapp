@@ -464,8 +464,8 @@ func firstCaption(msg *waE2E.Message) string {
 // --- identity resolution ---
 
 func (h *Handler) ownJID() types.JID {
-	if h.wa().Store != nil && h.wa().Store.ID != nil {
-		return h.wa().Store.ID.ToNonAD() // strip the linked-device suffix
+	if c := h.wa(); c != nil && c.Store != nil && c.Store.ID != nil {
+		return c.Store.ID.ToNonAD() // strip the linked-device suffix
 	}
 	return types.EmptyJID
 }
@@ -487,8 +487,8 @@ func (h *Handler) resolvePN(ctx context.Context, jid, alt types.JID) string {
 	if alt.Server == types.DefaultUserServer && alt.User != "" {
 		return alt.ToNonAD().String()
 	}
-	if h.wa().Store != nil && h.wa().Store.LIDs != nil {
-		if pn, err := h.wa().Store.LIDs.GetPNForLID(ctx, jid); err == nil && pn.User != "" {
+	if c := h.wa(); c != nil && c.Store != nil && c.Store.LIDs != nil {
+		if pn, err := c.Store.LIDs.GetPNForLID(ctx, jid); err == nil && pn.User != "" {
 			return pn.ToNonAD().String()
 		}
 	}
