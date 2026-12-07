@@ -37,7 +37,7 @@ dibuka, dan batas kirim per menit berlaku untuk akun, bukan per proses.
   auto-media, dan pembatas kirim.
 - **Follower**: proses lain di store yang sama. Tidak pernah konek. Tool baca
   dijawab dari DB bersama. Tool yang butuh koneksi diteruskan ke leader lewat
-  socket lokal (lihat Keputusan terbuka 1).
+  socket lokal.
 
 Alur:
 
@@ -71,25 +71,14 @@ Alur:
 Semua aturan di [invariants.md](invariants.md): `WA-SINGLE-001` sampai
 `WA-SINGLE-011`.
 
-## Keputusan terbuka
+## Keputusan (dikonfirmasi owner)
 
-1. **Follower boleh kirim?**
-   - (a) Ya, diteruskan ke leader lewat unix socket di store dir. Semua klien
-     tetap bisa kirim, limit dihitung di leader. **(rekomendasi)**
-   - (b) Tidak, follower read-only. Lebih sederhana, tapi cuma klien yang
-     kebetulan jadi leader yang bisa kirim.
-2. **Config siapa yang berlaku untuk aksi yang diteruskan?**
-   (`MCP_WHATSAPP_ALLOWLIST`, `READONLY`, `CHAT_ALLOWLIST`, limit)
-   - (a) Dua-duanya dicek: follower menolak dulu dengan config-nya, leader
-     menolak lagi dengan config-nya. Yang paling ketat menang. **(rekomendasi)**
-   - (b) Hanya config leader.
-3. **Takeover otomatis saat leader mati?**
-   - (a) Ya, dengan jeda acak 1-5 detik dan paling banyak satu `Connect()`
-     per 30 detik per store. **(rekomendasi)**
-   - (b) Tidak; follower tetap follower sampai ada proses baru.
-4. **Windows**: lock pakai `LockFileEx`, socket pakai AF_UNIX (Windows 10
-   1803+). Kalau AF_UNIX tidak tersedia, follower jalan read-only.
-   Setuju? **(rekomendasi: ya)**
-5. **Tool `screenshot` dan `transcribe_audio`** di follower: ikut diteruskan
-   ke leader (butuh koneksi untuk download media) atau dijalankan lokal dari
-   media yang sudah ada di disk? **(rekomendasi: diteruskan, satu jalur)**
+1. Follower boleh kirim: aksi diteruskan ke leader lewat unix socket di store
+   dir, dan limit dihitung di leader.
+2. Config follower **dan** leader dua-duanya dicek. Yang paling ketat menang.
+3. Takeover otomatis dengan jeda acak 1-5 detik, paling banyak satu
+   `Connect()` per 30 detik per store.
+4. Windows: lock pakai `LockFileEx`, socket pakai AF_UNIX. Kalau socket gagal,
+   follower hanya melayani tool baca.
+5. `screenshot` dan `transcribe_audio` di follower tidak punya jalur sendiri.
+   Setiap panggilan jaringannya (status koneksi, download media) lewat leader.

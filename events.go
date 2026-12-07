@@ -25,35 +25,15 @@ type Handler struct {
 	cfg    Config
 	log    waLog.Logger
 
-	sendMu    sync.Mutex
-	sendTimes []time.Time // rolling window for the send rate limit
+	limiter sendLimiter
+
+	netMu   sync.RWMutex
+	netConn waNet
 }
 
-// claimSendSlot atomically enforces the per-minute send budget: tool handlers
-// run concurrently, so checking and recording must be one operation.
+// claimSendSlot enforces the per-minute send budget atomically.
 func (h *Handler) claimSendSlot() bool {
-	limit := h.cfg.MaxSendsPerMinute
-	if limit < 0 {
-		return true
-	}
-	if limit == 0 {
-		limit = 20
-	}
-	now := time.Now()
-	h.sendMu.Lock()
-	defer h.sendMu.Unlock()
-	kept := h.sendTimes[:0]
-	for _, t := range h.sendTimes {
-		if now.Sub(t) < time.Minute {
-			kept = append(kept, t)
-		}
-	}
-	h.sendTimes = kept
-	if len(h.sendTimes) >= limit {
-		return false
-	}
-	h.sendTimes = append(h.sendTimes, now)
-	return true
+	return h.limiter.claim(h.cfg.MaxSendsPerMinute)
 }
 
 // extracted holds the normalized data of one WhatsApp message.
@@ -550,7 +530,7 @@ func (h *Handler) chatName(ctx context.Context, jid types.JID, histName, histDis
 		return cached
 	}
 	if jid.Server == types.GroupServer || jid.Server == types.BroadcastServer {
-		if info, err := h.client.GetGroupInfo(ctx, jid); err == nil && info.Name != "" {
+		if info, err := h.net().GetGroupInfo(ctx, jid); err == nil && info.Name != "" {
 			return info.Name
 		}
 		return "Group " + jid.User

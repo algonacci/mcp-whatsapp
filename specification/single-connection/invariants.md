@@ -13,6 +13,3 @@
 | WA-SINGLE-009 | Saat leader hilang, tepat satu proses mengambil alih, dengan jeda acak dan paling banyak satu `Connect()` per 30 detik per store. | Integration test: kill leader dengan 3 follower, hitung leader baru = 1 dan jarak antar `Connect()` |
 | WA-SINGLE-010 | Hanya leader yang menulis event WhatsApp ke DB, menjalankan webhook dan auto-media; tidak ada pesan tersimpan dobel. | Test: event palsu masuk saat ada follower, baris di DB = 1, webhook terpanggil 1× |
 | WA-SINGLE-011 | `pair` menolak jalan bila `leader.lock` dipegang proses lain. | Test: pegang lock, jalankan `pair`, exit ≠ 0 tanpa membuka koneksi |
-
-Invariant yang bergantung pada Keputusan terbuka: 004–006 dan 009 berlaku kalau
-keputusan 1(a) dan 3(a) disetujui; kalau tidak, ID-nya dihapus, bukan dilemahkan.

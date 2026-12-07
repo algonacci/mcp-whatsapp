@@ -255,7 +255,7 @@ func (h *Handler) guarded(recipientUser string) string {
 	if h.cfg.ReadOnly {
 		return "server is in read-only mode (MCP_WHATSAPP_READONLY=1)"
 	}
-	if h.client == nil || !h.client.IsConnected() {
+	if !h.net().IsConnected() {
 		return "not connected to WhatsApp; pair first with `mcp-whatsapp pair`"
 	}
 	if !h.cfg.allowed(recipientUser) {
@@ -495,10 +495,10 @@ func (h *Handler) toolGetGroupInfo(ctx context.Context, req *mcp.CallToolRequest
 	if h.chatBlocked(j.String()) {
 		return fail("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
 	}
-	if h.client == nil || !h.client.IsConnected() {
+	if !h.net().IsConnected() {
 		return fail("not connected to WhatsApp; pair first with `mcp-whatsapp pair`")
 	}
-	info, err := h.client.GetGroupInfo(ctx, j)
+	info, err := h.net().GetGroupInfo(ctx, j)
 	if err != nil {
 		return fail("failed to get group info: %v", err)
 	}
@@ -531,7 +531,7 @@ func (h *Handler) toolMarkRead(ctx context.Context, req *mcp.CallToolRequest, in
 	if h.chatBlocked(in.ChatJID) {
 		return fail("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
 	}
-	if h.client == nil || !h.client.IsConnected() {
+	if !h.net().IsConnected() {
 		return fail("not connected to WhatsApp; pair first with `mcp-whatsapp pair`")
 	}
 	if len(in.MessageIDs) > 50 {
@@ -562,7 +562,7 @@ func (h *Handler) toolMarkRead(ctx context.Context, req *mcp.CallToolRequest, in
 		if err != nil {
 			continue
 		}
-		if err := h.client.MarkRead(ctx, ids, time.Now(), chat, sender); err != nil {
+		if err := h.net().MarkRead(ctx, ids, time.Now(), chat, sender); err != nil {
 			return fail("failed to send receipt: %v", err)
 		}
 		receipts[senderStr] = len(ids)
@@ -599,7 +599,7 @@ func (h *Handler) toolReactMessage(ctx context.Context, req *mcp.CallToolRequest
 	if err != nil {
 		return fail("cannot resolve message author: %v", err)
 	}
-	resp, err := h.client.SendMessage(ctx, j, h.client.BuildReaction(j, sender, in.MessageID, in.Emoji))
+	resp, err := h.net().SendMessage(ctx, j, h.client.BuildReaction(j, sender, in.MessageID, in.Emoji))
 	if err != nil {
 		return fail("failed to send reaction: %v", err)
 	}
@@ -625,9 +625,8 @@ func (h *Handler) toolScreenshot(ctx context.Context, req *mcp.CallToolRequest, 
 		limit = 30
 	}
 	own := ""
-	connected := false
+	connected := h.net().IsConnected()
 	if h.client != nil {
-		connected = h.client.IsConnected()
 		own = h.ownJID().User
 	}
 

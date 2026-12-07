@@ -82,30 +82,44 @@ func runServe(cfg Config, logf *log.Logger) {
 
 	client := whatsmeow.NewClient(device, newStderrLogger("whatsmeow", cfg.Debug))
 	handler := &Handler{client: client, store: store, cfg: cfg, log: newStderrLogger("handler", false)}
-	handler.Register()
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "mcp-whatsapp", Version: version}, nil)
 	handler.RegisterTools(server)
 
-	if client.Store.ID != nil {
-		if err := client.Connect(); err != nil {
-			logf.Printf("failed to connect to WhatsApp (tools needing a live connection will fail): %v", err)
-		} else {
-			logf.Printf("connected to WhatsApp (%s)", client.Store.ID.User)
-		}
-	} else {
-		logf.Printf("not paired yet: run `mcp-whatsapp pair` to link a device; read tools still work")
-	}
+	roleCtx, stopRole := context.WithCancel(ctx)
+	roleDone := make(chan struct{})
+	go func() {
+		defer close(roleDone)
+		handler.runRole(roleCtx, storeRolePaths(cfg.StoreDir), defaultRoleConfig(), leaderHooks{
+			local:    client,
+			paired:   func() bool { return client.Store.ID != nil },
+			connect:  client.Connect,
+			register: handler.Register,
+			stop:     client.Disconnect,
+		})
+	}()
 
-	defer client.Disconnect()
 	if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil {
 		logf.Printf("MCP server stopped: %v", err)
 	}
+	stopRole()
+	<-roleDone
 }
 
 // runPair links a WhatsApp device via QR code or phone-number pairing code,
 // then exits; the MCP server is run normally afterwards.
 func runPair(cfg Config, logf *log.Logger, phone string) error {
+	if err := mkdirPrivate(cfg.StoreDir); err != nil {
+		return err
+	}
+	lock, err := tryLockFile(storeRolePaths(cfg.StoreDir).lock)
+	if errors.Is(err, errLocked) {
+		return fmt.Errorf("a running server holds the session; close it before pairing")
+	} else if err != nil {
+		return err
+	}
+	defer lock.Close()
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
