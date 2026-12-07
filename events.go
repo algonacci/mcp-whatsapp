@@ -25,35 +25,31 @@ type Handler struct {
 	cfg    Config
 	log    waLog.Logger
 
-	sendMu    sync.Mutex
-	sendTimes []time.Time // rolling window for the send rate limit
+	limiter sendLimiter
+
+	clientMu sync.RWMutex
+
+	netMu   sync.RWMutex
+	netConn waNet
 }
 
-// claimSendSlot atomically enforces the per-minute send budget: tool handlers
-// run concurrently, so checking and recording must be one operation.
+// wa is the local whatsmeow client: device store and message builders. Its
+// network methods are only reached through h.net().
+func (h *Handler) wa() *whatsmeow.Client {
+	h.clientMu.RLock()
+	defer h.clientMu.RUnlock()
+	return h.client
+}
+
+func (h *Handler) setClient(c *whatsmeow.Client) {
+	h.clientMu.Lock()
+	h.client = c
+	h.clientMu.Unlock()
+}
+
+// claimSendSlot enforces the per-minute send budget atomically.
 func (h *Handler) claimSendSlot() bool {
-	limit := h.cfg.MaxSendsPerMinute
-	if limit < 0 {
-		return true
-	}
-	if limit == 0 {
-		limit = 20
-	}
-	now := time.Now()
-	h.sendMu.Lock()
-	defer h.sendMu.Unlock()
-	kept := h.sendTimes[:0]
-	for _, t := range h.sendTimes {
-		if now.Sub(t) < time.Minute {
-			kept = append(kept, t)
-		}
-	}
-	h.sendTimes = kept
-	if len(h.sendTimes) >= limit {
-		return false
-	}
-	h.sendTimes = append(h.sendTimes, now)
-	return true
+	return h.limiter.claim(h.cfg.MaxSendsPerMinute)
 }
 
 // extracted holds the normalized data of one WhatsApp message.
@@ -76,7 +72,7 @@ type extracted struct {
 }
 
 func (h *Handler) Register() {
-	h.client.AddEventHandler(func(raw any) {
+	h.wa().AddEventHandler(func(raw any) {
 		switch evt := raw.(type) {
 		case *events.Message:
 			h.handleMessage(evt)
@@ -468,8 +464,8 @@ func firstCaption(msg *waE2E.Message) string {
 // --- identity resolution ---
 
 func (h *Handler) ownJID() types.JID {
-	if h.client.Store != nil && h.client.Store.ID != nil {
-		return h.client.Store.ID.ToNonAD() // strip the linked-device suffix
+	if c := h.wa(); c != nil && c.Store != nil && c.Store.ID != nil {
+		return c.Store.ID.ToNonAD() // strip the linked-device suffix
 	}
 	return types.EmptyJID
 }
@@ -491,8 +487,8 @@ func (h *Handler) resolvePN(ctx context.Context, jid, alt types.JID) string {
 	if alt.Server == types.DefaultUserServer && alt.User != "" {
 		return alt.ToNonAD().String()
 	}
-	if h.client.Store != nil && h.client.Store.LIDs != nil {
-		if pn, err := h.client.Store.LIDs.GetPNForLID(ctx, jid); err == nil && pn.User != "" {
+	if c := h.wa(); c != nil && c.Store != nil && c.Store.LIDs != nil {
+		if pn, err := c.Store.LIDs.GetPNForLID(ctx, jid); err == nil && pn.User != "" {
 			return pn.ToNonAD().String()
 		}
 	}
@@ -514,7 +510,7 @@ func (h *Handler) senderName(ctx context.Context, senderJID, pushName string) st
 		return ""
 	}
 	if jid, err := types.ParseJID(senderJID); err == nil {
-		if contact, err := h.client.Store.Contacts.GetContact(ctx, jid); err == nil {
+		if contact, err := h.wa().Store.Contacts.GetContact(ctx, jid); err == nil {
 			for _, candidate := range []string{contact.FullName, contact.FirstName, contact.BusinessName, contact.PushName} {
 				if candidate != "" {
 					return candidate
@@ -550,7 +546,7 @@ func (h *Handler) chatName(ctx context.Context, jid types.JID, histName, histDis
 		return cached
 	}
 	if jid.Server == types.GroupServer || jid.Server == types.BroadcastServer {
-		if info, err := h.client.GetGroupInfo(ctx, jid); err == nil && info.Name != "" {
+		if info, err := h.net().GetGroupInfo(ctx, jid); err == nil && info.Name != "" {
 			return info.Name
 		}
 		return "Group " + jid.User

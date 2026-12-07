@@ -96,10 +96,19 @@ Use it for agent jobs that process untrusted message content — summarization/d
 - `delete_message`: revoke a message (own always; others' when admin)
 - `transcribe_audio`: download a voice note and transcribe it via the configured API
 
+## Several MCP clients, one connection
+
+Every MCP client (Claude Code, Codex, opencode, ...) starts its own `mcp-whatsapp`. Only one process per store connects to WhatsApp: the first one takes `store/leader.lock` and becomes the leader. The others become followers. They never connect. They answer read tools from the shared database and forward sends, reactions, read receipts and media downloads to the leader over `store/leader.sock` (a Unix socket, mode 0600). When the leader exits, one follower takes over after a random 1–5 s delay. A new connection starts at most once every 30 s per store.
+
+A forwarded action must pass both the follower's and the leader's `MCP_WHATSAPP_ALLOWLIST`, `MCP_WHATSAPP_CHAT_ALLOWLIST` and `MCP_WHATSAPP_READONLY`. `MCP_WHATSAPP_MAX_SENDS_PER_MINUTE` counts every process together and survives a takeover. `mcp-whatsapp pair` refuses to run while a server holds the session.
+
+Processes running an older binary don't take the lock, so upgrade every client's binary.
+
 ## Anti-ban notes
 
 - Read tools never touch WhatsApp servers — they answer from the local database.
 - The offline digest server (`mcp-whatsapp digest`) is the extreme case: no WhatsApp connection exists at all, so nothing can be sent or marked read from that surface.
+- One WhatsApp connection per store, whatever the number of MCP clients (see above).
 - Outgoing actions are capped per minute (`MCP_WHATSAPP_MAX_SENDS_PER_MINUTE`) and logged (`[audit]` lines on stderr); combine with `MCP_WHATSAPP_ALLOWLIST` and `MCP_WHATSAPP_READONLY` to keep automation from looking like bulk messaging.
 - Reactions, replies and read receipts are sent exactly like the official client does.
 

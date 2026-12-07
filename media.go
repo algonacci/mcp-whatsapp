@@ -55,7 +55,7 @@ func (h *Handler) sendText(ctx context.Context, to types.JID, text string, reply
 		msg.Conversation = proto.String(text)
 	}
 
-	resp, err := h.client.SendMessage(ctx, to, msg)
+	resp, err := h.net().SendMessage(ctx, to, msg)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +90,7 @@ func (h *Handler) sendFile(ctx context.Context, to types.JID, path, caption stri
 	base := filepath.Base(path)
 	msg := &waE2E.Message{}
 
-	resp, err := h.client.Upload(ctx, data, mediaType)
+	resp, err := h.net().Upload(withRecipient(ctx, to), data, mediaType)
 	if err != nil {
 		return nil, fmt.Errorf("upload failed: %v", err)
 	}
@@ -143,7 +143,7 @@ func (h *Handler) sendFile(ctx context.Context, to types.JID, path, caption stri
 		}
 	}
 
-	sendResp, err := h.client.SendMessage(ctx, to, msg)
+	sendResp, err := h.net().SendMessage(ctx, to, msg)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +194,7 @@ func (h *Handler) sendVoiceNote(ctx context.Context, to types.JID, path string) 
 		return nil, err
 	}
 
-	resp, err := h.client.Upload(ctx, data, whatsmeow.MediaAudio)
+	resp, err := h.net().Upload(withRecipient(ctx, to), data, whatsmeow.MediaAudio)
 	if err != nil {
 		return nil, fmt.Errorf("upload failed: %v", err)
 	}
@@ -211,7 +211,7 @@ func (h *Handler) sendVoiceNote(ctx context.Context, to types.JID, path string) 
 		PTT:           proto.Bool(true),
 		Waveform:      waveform,
 	}}
-	sendResp, err := h.client.SendMessage(ctx, to, msg)
+	sendResp, err := h.net().SendMessage(ctx, to, msg)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +251,7 @@ func (h *Handler) editMessage(ctx context.Context, chatJID, msgID, newText strin
 		return fmt.Errorf("invalid chat JID: %v", err)
 	}
 	edited := &waE2E.Message{Conversation: proto.String(newText)}
-	_, err = h.client.SendMessage(ctx, to, h.client.BuildEdit(to, msgID, edited))
+	_, err = h.net().SendMessage(ctx, to, h.wa().BuildEdit(to, msgID, edited))
 	if err == nil {
 		h.log.Infof("[audit] edited %s in %s", msgID, chatJID)
 		h.store.ApplyEdit(ctx, chatJID, msgID, newText, timeNow())
@@ -277,7 +277,7 @@ func (h *Handler) deleteMessage(ctx context.Context, chatJID, msgID string, forM
 			return fmt.Errorf("cannot resolve sender for revoke: %v", err)
 		}
 	}
-	_, err = h.client.SendMessage(ctx, to, h.client.BuildRevoke(to, sender, msgID))
+	_, err = h.net().SendMessage(ctx, to, h.wa().BuildRevoke(to, sender, msgID))
 	if err == nil {
 		h.log.Infof("[audit] revoked %s in %s (for_me=%v)", msgID, chatJID, forMe)
 		h.store.MarkDeleted(ctx, chatJID, msgID, forMe)
@@ -312,33 +312,11 @@ func (h *Handler) downloadMedia(ctx context.Context, chatJID, msgID string) (str
 		return localPath, msg.MediaType, name, nil
 	}
 
-	if len(msg.MediaKey) == 0 || len(msg.FileSHA256) == 0 || len(msg.FileEncSHA) == 0 || msg.FileLength == 0 {
-		return "", "", "", fmt.Errorf("incomplete media metadata for download")
+	downloader, err := buildDownloader(msg)
+	if err != nil {
+		return "", "", "", err
 	}
-
-	waType := map[string]whatsmeow.MediaType{
-		"image":    whatsmeow.MediaImage,
-		"video":    whatsmeow.MediaVideo,
-		"audio":    whatsmeow.MediaAudio,
-		"document": whatsmeow.MediaDocument,
-	}[msg.MediaType]
-	if waType == "" {
-		return "", "", "", fmt.Errorf("unsupported media type %q", msg.MediaType)
-	}
-
-	directPath := msg.DirectPath
-	if directPath == "" {
-		directPath = extractDirectPath(msg.URL)
-	}
-	downloader := &MediaDownloader{
-		URL:        msg.URL,
-		DirectPath: directPath,
-		MediaKey:   msg.MediaKey,
-		FileSHA256: msg.FileSHA256,
-		FileEncSHA: msg.FileEncSHA,
-		MediaType:  waType,
-	}
-	data, err := h.client.Download(ctx, downloader)
+	data, err := h.net().Download(ctx, downloader)
 	if err != nil {
 		return "", "", "", fmt.Errorf("download failed: %v", err)
 	}
@@ -350,6 +328,8 @@ func (h *Handler) downloadMedia(ctx context.Context, chatJID, msgID string) (str
 
 // MediaDownloader adapts stored CDN metadata to whatsmeow.DownloadableMessage.
 type MediaDownloader struct {
+	ChatJID    string // lets the leader re-read the media keys from its own store
+	MsgID      string
 	URL        string
 	DirectPath string
 	MediaKey   []byte
@@ -459,4 +439,34 @@ func safeMediaName(msgID, filename string) string {
 // timeNow returns the current unix time (seconds).
 func timeNow() int64 {
 	return time.Now().Unix()
+}
+
+// buildDownloader turns stored media metadata into a whatsmeow download.
+func buildDownloader(msg *MsgRow) (*MediaDownloader, error) {
+	if len(msg.MediaKey) == 0 || len(msg.FileSHA256) == 0 || len(msg.FileEncSHA) == 0 || msg.FileLength == 0 {
+		return nil, fmt.Errorf("incomplete media metadata for download")
+	}
+	waType := map[string]whatsmeow.MediaType{
+		"image":    whatsmeow.MediaImage,
+		"video":    whatsmeow.MediaVideo,
+		"audio":    whatsmeow.MediaAudio,
+		"document": whatsmeow.MediaDocument,
+	}[msg.MediaType]
+	if waType == "" {
+		return nil, fmt.Errorf("unsupported media type %q", msg.MediaType)
+	}
+	directPath := msg.DirectPath
+	if directPath == "" {
+		directPath = extractDirectPath(msg.URL)
+	}
+	return &MediaDownloader{
+		ChatJID:    msg.ChatJID,
+		MsgID:      msg.ID,
+		URL:        msg.URL,
+		DirectPath: directPath,
+		MediaKey:   msg.MediaKey,
+		FileSHA256: msg.FileSHA256,
+		FileEncSHA: msg.FileEncSHA,
+		MediaType:  waType,
+	}, nil
 }

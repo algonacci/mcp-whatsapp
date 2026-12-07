@@ -18,6 +18,7 @@ import (
 	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store/sqlstore"
+	"go.mau.fi/whatsmeow/types"
 )
 
 const version = "0.1.0"
@@ -82,30 +83,62 @@ func runServe(cfg Config, logf *log.Logger) {
 
 	client := whatsmeow.NewClient(device, newStderrLogger("whatsmeow", cfg.Debug))
 	handler := &Handler{client: client, store: store, cfg: cfg, log: newStderrLogger("handler", false)}
-	handler.Register()
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "mcp-whatsapp", Version: version}, nil)
 	handler.RegisterTools(server)
 
-	if client.Store.ID != nil {
-		if err := client.Connect(); err != nil {
-			logf.Printf("failed to connect to WhatsApp (tools needing a live connection will fail): %v", err)
-		} else {
-			logf.Printf("connected to WhatsApp (%s)", client.Store.ID.User)
-		}
-	} else {
-		logf.Printf("not paired yet: run `mcp-whatsapp pair` to link a device; read tools still work")
-	}
+	roleCtx, stopRole := context.WithCancel(ctx)
+	roleDone := make(chan struct{})
+	go func() {
+		defer close(roleDone)
+		handler.runRole(roleCtx, storeRolePaths(cfg.StoreDir), defaultRoleConfig(), leaderHooks{
+			reload: func() {
+				d, err := container.GetFirstDevice(ctx)
+				if err == nil && d == nil {
+					err = sql.ErrNoRows
+				}
+				if err != nil {
+					if errors.Is(err, sql.ErrNoRows) && client.Store.ID != nil {
+						client = whatsmeow.NewClient(container.NewDevice(), newStderrLogger("whatsmeow", cfg.Debug))
+						handler.setClient(client)
+					}
+					return
+				}
+				if sameDevice(d.ID, client.Store.ID) {
+					return
+				}
+				client = whatsmeow.NewClient(d, newStderrLogger("whatsmeow", cfg.Debug))
+				handler.setClient(client)
+			},
+			local:    func() waNet { return client },
+			paired:   func() bool { return client.Store.ID != nil },
+			connect:  func() error { return client.Connect() },
+			register: handler.Register,
+			stop:     func() { client.Disconnect() },
+		})
+	}()
 
-	defer client.Disconnect()
 	if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil {
 		logf.Printf("MCP server stopped: %v", err)
 	}
+	stopRole()
+	<-roleDone
 }
 
 // runPair links a WhatsApp device via QR code or phone-number pairing code,
 // then exits; the MCP server is run normally afterwards.
 func runPair(cfg Config, logf *log.Logger, phone string) error {
+	if err := mkdirPrivate(cfg.StoreDir); err != nil {
+		return err
+	}
+	lock, err := tryLockFile(storeRolePaths(cfg.StoreDir).lock)
+	if errors.Is(err, errLocked) {
+		return fmt.Errorf("a running server holds the session; close it before pairing")
+	} else if err != nil {
+		return err
+	}
+	defer lock.Close()
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -132,6 +165,10 @@ func runPair(cfg Config, logf *log.Logger, phone string) error {
 	if err != nil {
 		return fmt.Errorf("failed to prepare QR channel: %v", err)
 	}
+	if wait := 30*time.Second - time.Since(readLastConnect(lock)); wait > 0 {
+		return fmt.Errorf("a WhatsApp connection was opened moments ago; retry in %s", wait.Round(time.Second))
+	}
+	writeLastConnect(lock, time.Now())
 	if err := client.Connect(); err != nil {
 		return fmt.Errorf("failed to connect: %v", err)
 	}
@@ -188,6 +225,14 @@ func runPair(cfg Config, logf *log.Logger, phone string) error {
 		}
 	}
 	return fmt.Errorf("QR channel closed before pairing completed")
+}
+
+// sameDevice compares paired device IDs; nil means not paired.
+func sameDevice(a, b *types.JID) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 // stderrIsTTY reports whether stderr is an interactive terminal, so screen
