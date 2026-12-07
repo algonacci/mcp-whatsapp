@@ -27,9 +27,14 @@ type fakeNet struct {
 	offlineNet
 	connected bool
 	sends     atomic.Int32
+	uploads   atomic.Int32
 }
 
 func (f *fakeNet) IsConnected() bool { return f.connected }
+func (f *fakeNet) Upload(context.Context, []byte, whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+	f.uploads.Add(1)
+	return whatsmeow.UploadResponse{URL: "u"}, nil
+}
 func (f *fakeNet) SendMessage(_ context.Context, to types.JID, _ *waE2E.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 	n := f.sends.Add(1)
 	return whatsmeow.SendResponse{ID: types.MessageID("S" + string(rune('0'+n))), Timestamp: time.Unix(1700000000, 0)}, nil
@@ -430,5 +435,40 @@ func TestForwardedDownloadUsesLeaderStoreAndAllowlist(t *testing.T) {
 	unknown := &MediaDownloader{ChatJID: "628120001@s.whatsapp.net", MsgID: "nope", MediaKey: []byte("forged")}
 	if _, err := r.Download(context.Background(), unknown); err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("unknown message download err = %v", err)
+	}
+}
+
+// The leader applies its own chat allowlist to reactions, and checks the
+// recipient and send budget before any media is uploaded.
+func TestLeaderChecksReactionsAndUploads(t *testing.T) {
+	_, fake, sock := leaderWithSocket(t, Config{ChatAllowlist: parseAllowlist("628120009"), Allowlist: parseAllowlist("628120001"), MaxSendsPerMinute: -1})
+	r := &remoteNet{sock: sock}
+	react := &waE2E.Message{ReactionMessage: &waE2E.ReactionMessage{Text: proto.String("👍")}}
+	if _, err := r.SendMessage(context.Background(), anyRecipient, react); err == nil || !strings.Contains(err.Error(), "CHAT_ALLOWLIST") {
+		t.Fatalf("reaction in blocked chat: %v", err)
+	}
+	if _, err := r.Upload(context.Background(), []byte("x"), whatsmeow.MediaImage); err == nil {
+		t.Fatal("upload without recipient accepted")
+	}
+	other := types.NewJID("628120002", types.DefaultUserServer)
+	if _, err := r.Upload(withRecipient(context.Background(), other), []byte("x"), whatsmeow.MediaImage); err == nil {
+		t.Fatal("upload for a recipient outside the leader allowlist accepted")
+	}
+	if _, err := r.Upload(withRecipient(context.Background(), anyRecipient), []byte("x"), whatsmeow.MediaImage); err != nil {
+		t.Fatalf("allowed upload: %v", err)
+	}
+	if fake.sends.Load() != 0 || fake.uploads.Load() != 1 {
+		t.Fatalf("sends=%d uploads=%d, want 0 and 1", fake.sends.Load(), fake.uploads.Load())
+	}
+}
+
+// Read results such as downloaded media are not kept in the dedup cache.
+func TestReadsAreNotCached(t *testing.T) {
+	s := &rpcServer{h: testHandler(Config{}), seen: map[string]*rpcEntry{}}
+	s.h.setNet(&fakeNet{connected: true})
+	s.once(rpcRequest{ID: "a", Op: "connected"})
+	s.once(rpcRequest{ID: "b", Op: "download"})
+	if len(s.seen) != 0 {
+		t.Fatalf("cached %d read results", len(s.seen))
 	}
 }

@@ -18,6 +18,7 @@ import (
 	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store/sqlstore"
+	"go.mau.fi/whatsmeow/types"
 )
 
 const version = "0.1.0"
@@ -92,13 +93,22 @@ func runServe(cfg Config, logf *log.Logger) {
 		defer close(roleDone)
 		handler.runRole(roleCtx, storeRolePaths(cfg.StoreDir), defaultRoleConfig(), leaderHooks{
 			reload: func() {
-				if client.Store.ID != nil {
+				d, err := container.GetFirstDevice(ctx)
+				if err == nil && d == nil {
+					err = sql.ErrNoRows
+				}
+				if err != nil {
+					if errors.Is(err, sql.ErrNoRows) && client.Store.ID != nil {
+						client = whatsmeow.NewClient(container.NewDevice(), newStderrLogger("whatsmeow", cfg.Debug))
+						handler.setClient(client)
+					}
 					return
 				}
-				if d, err := container.GetFirstDevice(ctx); err == nil && d.ID != nil {
-					client = whatsmeow.NewClient(d, newStderrLogger("whatsmeow", cfg.Debug))
-					handler.setClient(client)
+				if sameDevice(d.ID, client.Store.ID) {
+					return
 				}
+				client = whatsmeow.NewClient(d, newStderrLogger("whatsmeow", cfg.Debug))
+				handler.setClient(client)
 			},
 			local:    func() waNet { return client },
 			paired:   func() bool { return client.Store.ID != nil },
@@ -211,6 +221,14 @@ func runPair(cfg Config, logf *log.Logger, phone string) error {
 		}
 	}
 	return fmt.Errorf("QR channel closed before pairing completed")
+}
+
+// sameDevice compares paired device IDs; nil means not paired.
+func sameDevice(a, b *types.JID) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 // stderrIsTTY reports whether stderr is an interactive terminal, so screen

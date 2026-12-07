@@ -286,8 +286,8 @@ func (s *rpcServer) handle(c net.Conn) {
 }
 
 func (s *rpcServer) once(req rpcRequest) rpcResponse {
-	if req.ID == "" || req.Op == "connected" {
-		return s.exec(req)
+	if req.ID == "" || idempotentOps[req.Op] {
+		return s.exec(req) // reads are safe to repeat; caching downloads would pin media in memory
 	}
 	s.mu.Lock()
 	for id, e := range s.seen {
@@ -328,14 +328,24 @@ func (s *rpcServer) exec(req rpcRequest) rpcResponse {
 		if err := proto.Unmarshal(req.Message, msg); err != nil {
 			return fail(err)
 		}
+		if msg.GetReactionMessage() != nil && !h.cfg.chatAllowed(req.To.String()) {
+			return rpcResponse{Error: "leader: chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST"}
+		}
 		r, err := n.SendMessage(ctx, req.To, msg)
 		if err != nil {
 			return fail(err)
 		}
 		return rpcResponse{Send: &r}
 	case "upload":
-		if h.cfg.ReadOnly {
+		switch {
+		case h.cfg.ReadOnly:
 			return rpcResponse{Error: "leader: server is in read-only mode"}
+		case req.To.User == "":
+			return rpcResponse{Error: "upload: missing recipient"}
+		case !h.cfg.allowed(req.To.User):
+			return rpcResponse{Error: "leader: recipient not allowed by MCP_WHATSAPP_ALLOWLIST"}
+		case !h.limiter.available(h.cfg.MaxSendsPerMinute):
+			return rpcResponse{Error: "leader: send rate limit reached"}
 		}
 		r, err := n.Upload(ctx, req.Data, whatsmeow.MediaType(req.MediaType))
 		if err != nil {
@@ -476,7 +486,8 @@ func (r *remoteNet) SendMessage(ctx context.Context, to types.JID, message *waE2
 }
 
 func (r *remoteNet) Upload(ctx context.Context, plaintext []byte, appInfo whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
-	resp, err := r.call(ctx, rpcRequest{Op: "upload", Data: plaintext, MediaType: string(appInfo)}, 5*time.Minute)
+	to, _ := ctx.Value(recipientKey{}).(types.JID)
+	resp, err := r.call(ctx, rpcRequest{Op: "upload", To: to, Data: plaintext, MediaType: string(appInfo)}, 5*time.Minute)
 	if err != nil || resp.Upload == nil {
 		return whatsmeow.UploadResponse{}, orMissing(err, "upload")
 	}
@@ -517,6 +528,14 @@ func orMissing(err error, what string) error {
 	return fmt.Errorf("leader returned no %s", what)
 }
 
+type recipientKey struct{}
+
+// withRecipient tells a forwarded upload where the media will be sent, so the
+// leader can refuse before anything leaves the machine.
+func withRecipient(ctx context.Context, to types.JID) context.Context {
+	return context.WithValue(ctx, recipientKey{}, to)
+}
+
 // --- send budget ---
 
 // sendLimiter is the rolling-minute send budget. The leader persists it so a
@@ -542,6 +561,25 @@ func (l *sendLimiter) load(path string) {
 			l.times = append(l.times, time.Unix(0, n))
 		}
 	}
+}
+
+// available reports whether a slot is free without taking it.
+func (l *sendLimiter) available(limit int) bool {
+	if limit < 0 {
+		return true
+	}
+	if limit == 0 {
+		limit = 20
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, t := range l.times {
+		if time.Since(t) < time.Minute {
+			n++
+		}
+	}
+	return n < limit
 }
 
 func (l *sendLimiter) claim(limit int) bool {

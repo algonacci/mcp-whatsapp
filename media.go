@@ -90,7 +90,7 @@ func (h *Handler) sendFile(ctx context.Context, to types.JID, path, caption stri
 	base := filepath.Base(path)
 	msg := &waE2E.Message{}
 
-	resp, err := h.net().Upload(ctx, data, mediaType)
+	resp, err := h.net().Upload(withRecipient(ctx, to), data, mediaType)
 	if err != nil {
 		return nil, fmt.Errorf("upload failed: %v", err)
 	}
@@ -194,7 +194,7 @@ func (h *Handler) sendVoiceNote(ctx context.Context, to types.JID, path string) 
 		return nil, err
 	}
 
-	resp, err := h.net().Upload(ctx, data, whatsmeow.MediaAudio)
+	resp, err := h.net().Upload(withRecipient(ctx, to), data, whatsmeow.MediaAudio)
 	if err != nil {
 		return nil, fmt.Errorf("upload failed: %v", err)
 	}
