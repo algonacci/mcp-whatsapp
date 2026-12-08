@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -232,7 +231,7 @@ type transcribeIn struct {
 // --- result helpers ---
 
 func toolResult(v any) (*mcp.CallToolResult, any, error) {
-	b, err := json.Marshal(v)
+	b, err := encodeToolOutput(v)
 	if err != nil {
 		return nil, nil, err
 	}
