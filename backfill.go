@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"compress/zlib"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -13,12 +16,13 @@ import (
 	waHistory "go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
 )
 
 const backfillSchema = `
 CREATE TABLE IF NOT EXISTS history_requests (
 	id TEXT PRIMARY KEY, chat_jid TEXT NOT NULL, anchor_time INTEGER NOT NULL,
-	max_messages INTEGER NOT NULL, expires_ms INTEGER NOT NULL
+	max_messages INTEGER NOT NULL, expires_ms INTEGER NOT NULL, downloading INTEGER NOT NULL DEFAULT 0
 );
 `
 
@@ -64,7 +68,7 @@ func (h *Handler) requestHistory(parent context.Context, chat types.JID, count i
 		return nil, err
 	}
 	id := h.wa().GenerateMessageID()
-	r, err := h.store.db.ExecContext(ctx, `INSERT INTO history_requests SELECT ?,?,?,?,?
+	r, err := h.store.db.ExecContext(ctx, `INSERT INTO history_requests (id,chat_jid,anchor_time,max_messages,expires_ms) SELECT ?,?,?,?,?
 		WHERE NOT EXISTS(SELECT 1 FROM history_requests WHERE expires_ms>?)`, id, chat.String(), ts, count, now.Add(2*time.Minute).UnixMilli(), now.UnixMilli())
 	if err != nil {
 		return nil, err
@@ -86,40 +90,117 @@ type historyGrant struct {
 	count  int
 }
 
-func (h *Handler) historyGrant(ctx context.Context, evt *events.HistorySync) (grant historyGrant, requested bool) {
-	kind := evt.Data.GetSyncType()
-	note := evt.Notification
-	if kind != waHistory.HistorySync_ON_DEMAND && kind != waHistory.HistorySync_RECENT_CONVERSATIONS_ON_DEMAND && note.GetSyncType() != waE2E.HistorySyncType_ON_DEMAND && note.GetSyncType() != waE2E.HistorySyncType_RECENT_CONVERSATIONS_ON_DEMAND {
-		return grant, false
-	}
-	if kind != waHistory.HistorySync_ON_DEMAND {
-		return grant, true
+func historyWasRequested(note *waE2E.HistorySyncNotification) bool {
+	return note.GetSyncType() == waE2E.HistorySyncType_ON_DEMAND || note.GetSyncType() == waE2E.HistorySyncType_RECENT_CONVERSATIONS_ON_DEMAND || note.GetFullHistorySyncOnDemandRequestMetadata() != nil
+}
+
+func (h *Handler) claimHistoryDownload(ctx context.Context, note *waE2E.HistorySyncNotification) (string, historyGrant) {
+	if note.GetSyncType() != waE2E.HistorySyncType_ON_DEMAND || note.GetFullHistorySyncOnDemandRequestMetadata() != nil {
+		return "", historyGrant{}
 	}
 	for _, id := range []string{note.GetOriginalMessageID(), note.GetPeerDataRequestSessionID()} {
 		if id == "" {
 			continue
 		}
 		var candidate historyGrant
-		err := h.store.db.QueryRowContext(ctx, `SELECT chat_jid,anchor_time,max_messages FROM history_requests WHERE id=? AND expires_ms>?`, id, time.Now().UnixMilli()).Scan(&candidate.chat, &candidate.before, &candidate.count)
+		now := time.Now()
+		err := h.store.db.QueryRowContext(ctx, `SELECT chat_jid,anchor_time,max_messages FROM history_requests WHERE id=? AND expires_ms>? AND downloading=0`, id, now.UnixMilli()).Scan(&candidate.chat, &candidate.before, &candidate.count)
 		if err != nil {
 			continue
 		}
 		jid, err := types.ParseJID(candidate.chat)
 		if err != nil || h.cfg.authorizeAdvanced(jid) != nil {
-			return grant, true
+			return "", historyGrant{}
 		}
-		for _, conv := range evt.Data.GetConversations() {
-			if conv.GetID() != candidate.chat {
-				continue
+		r, err := h.store.db.ExecContext(ctx, `UPDATE history_requests SET downloading=1,expires_ms=MAX(expires_ms,?) WHERE id=? AND expires_ms>? AND downloading=0`, now.Add(30*time.Second).UnixMilli(), id, now.UnixMilli())
+		if err == nil {
+			if n, _ := r.RowsAffected(); n == 1 {
+				return id, candidate
 			}
-			r, err := h.store.db.ExecContext(ctx, `DELETE FROM history_requests WHERE id=?`, id)
-			if err == nil {
-				if n, _ := r.RowsAffected(); n == 1 {
-					return candidate, true
-				}
-			}
-			return grant, true
 		}
 	}
-	return grant, true
+	return "", historyGrant{}
+}
+
+func (h *Handler) finishHistoryDownload(id string) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err := h.store.db.ExecContext(ctx, `DELETE FROM history_requests WHERE id=?`, id); err != nil {
+		h.log.Debugf("history request cleanup deferred to expiry")
+	}
+}
+
+func (h *Handler) processHistoryNotification(ctx context.Context, client *whatsmeow.Client, evt *events.Message) {
+	if !evt.Info.IsFromMe {
+		return
+	}
+	note := evt.Message.GetProtocolMessage().GetHistorySyncNotification()
+	if !historyWasRequested(note) {
+		// Keep the existing WhatsApp bootstrap/app-state storage path for ordinary sync.
+		if err := client.SendProtocolMessageReceipt(ctx, evt.Info.ID, types.ReceiptTypeHistorySync); err != nil {
+			h.log.Debugf("history acknowledgement failed")
+		}
+		data, err := client.DownloadHistorySync(ctx, note, true)
+		if err != nil {
+			h.log.Warnf("ordinary history download failed")
+			return
+		}
+		h.handleHistorySync(&events.HistorySync{Data: data, Notification: note})
+		return
+	}
+	id, grant := h.claimHistoryDownload(ctx, note)
+	if id == "" {
+		return
+	}
+	defer h.finishHistoryDownload(id)
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	if err := client.SendProtocolMessageReceipt(ctx, evt.Info.ID, types.ReceiptTypeHistorySync); err != nil {
+		h.log.Debugf("backfill acknowledgement failed")
+	}
+	data, err := h.downloadBoundedHistory(ctx, note)
+	if err != nil {
+		h.log.Warnf("backfill response could not be imported")
+		return
+	}
+	if data.GetSyncType() == waHistory.HistorySync_ON_DEMAND {
+		h.ingestHistory(ctx, data, grant)
+	}
+}
+
+const compressedHistoryLimit = 8 * 1024 * 1024
+const expandedHistoryLimit = 32 * 1024 * 1024
+
+func (h *Handler) downloadBoundedHistory(ctx context.Context, note *waE2E.HistorySyncNotification) (*waHistory.HistorySync, error) {
+	if note.GetFileLength() > compressedHistoryLimit {
+		return nil, fmt.Errorf("backfill is too large")
+	}
+	data := note.GetInitialHistBootstrapInlinePayload()
+	if len(data) == 0 {
+		var err error
+		data, err = h.net().Download(ctx, note)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(data) > compressedHistoryLimit {
+		return nil, fmt.Errorf("backfill is too large")
+	}
+	r, err := zlib.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	data, err = io.ReadAll(io.LimitReader(r, expandedHistoryLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > expandedHistoryLimit {
+		return nil, fmt.Errorf("expanded backfill is too large")
+	}
+	var history waHistory.HistorySync
+	if err := proto.Unmarshal(data, &history); err != nil {
+		return nil, err
+	}
+	return &history, nil
 }

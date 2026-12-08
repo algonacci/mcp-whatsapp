@@ -16,6 +16,7 @@ import (
 	whatsmeow "go.mau.fi/whatsmeow"
 	waCommon "go.mau.fi/whatsmeow/proto/waCommon"
 	waE2E "go.mau.fi/whatsmeow/proto/waE2E"
+	waHistory "go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
@@ -86,9 +87,33 @@ func (ex *extracted) readContext(ctx *waE2E.ContextInfo) {
 func (h *Handler) Register(ctx context.Context) func() {
 	queue, stopTranscribing := h.startAutoTranscription(ctx)
 	client := h.wa()
+	historyCtx, stopHistory := context.WithCancel(ctx)
+	notifications := make(chan *events.Message, 32)
+	historyDone := make(chan struct{})
+	go func() {
+		defer close(historyDone)
+		for historyCtx.Err() == nil {
+			select {
+			case <-historyCtx.Done():
+				return
+			case evt := <-notifications:
+				h.processHistoryNotification(historyCtx, client, evt)
+			}
+		}
+	}()
 	id := client.AddEventHandler(func(raw any) {
 		switch evt := raw.(type) {
 		case *events.Message:
+			if evt.Message.GetProtocolMessage().GetHistorySyncNotification() != nil {
+				if client.ManualHistorySyncDownload && evt.Info.IsFromMe {
+					select {
+					case notifications <- evt:
+					default:
+						h.log.Warnf("history notification queue full")
+					}
+				}
+				return
+			}
 			h.handleMessage(evt, queue)
 		case *events.HistorySync:
 			h.handleHistorySync(evt)
@@ -117,8 +142,10 @@ func (h *Handler) Register(ctx context.Context) func() {
 		}
 	})
 	return func() {
+		stopHistory()
 		client.RemoveEventHandler(id)
 		stopTranscribing()
+		<-historyDone
 	}
 }
 
@@ -291,12 +318,25 @@ func (h *Handler) handleHistorySync(evt *events.HistorySync) {
 	if evt.Data == nil {
 		return
 	}
-	grant, requested := h.historyGrant(ctx, evt)
-	if requested && grant.count == 0 {
-		return
+	var grant historyGrant
+	if evt.Data.GetSyncType() == waHistory.HistorySync_ON_DEMAND || evt.Data.GetSyncType() == waHistory.HistorySync_RECENT_CONVERSATIONS_ON_DEMAND || historyWasRequested(evt.Notification) {
+		if evt.Data.GetSyncType() != waHistory.HistorySync_ON_DEMAND {
+			return
+		}
+		id, allowed := h.claimHistoryDownload(ctx, evt.Notification)
+		if id == "" {
+			return
+		}
+		defer h.finishHistoryDownload(id)
+		grant = allowed
 	}
+	h.ingestHistory(ctx, evt.Data, grant)
+}
+
+func (h *Handler) ingestHistory(ctx context.Context, data *waHistory.HistorySync, grant historyGrant) {
+	requested := grant.count > 0
 	stored := 0
-	for _, conv := range evt.Data.GetConversations() {
+	for _, conv := range data.GetConversations() {
 		convID := conv.GetID()
 		if convID == "" {
 			continue
