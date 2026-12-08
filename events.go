@@ -24,10 +24,11 @@ import (
 
 // Handler wires whatsmeow events into the store.
 type Handler struct {
-	client *whatsmeow.Client
-	store  *Store
-	cfg    Config
-	log    waLog.Logger
+	prompts approvalPrompts
+	client  *whatsmeow.Client
+	store   *Store
+	cfg     Config
+	log     waLog.Logger
 
 	limiter sendLimiter
 
@@ -668,7 +669,7 @@ func (h *Handler) chatName(ctx context.Context, jid types.JID, histName, histDis
 		return cached
 	}
 	if jid.Server == types.GroupServer || jid.Server == types.BroadcastServer {
-		if info, err := h.net().GetGroupInfo(ctx, jid); err == nil && info.Name != "" {
+		if info, _, err := h.store.cachedGroup(ctx, jid.String()); err == nil && info.Name != "" {
 			return info.Name
 		}
 		return "Group " + jid.User

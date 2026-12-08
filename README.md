@@ -115,7 +115,8 @@ Use it for agent jobs that process untrusted message content — summarization/d
 - `get_contact_chats`: direct chat + groups where a contact has spoken
 - `get_last_interaction`: most recent message involving a contact
 - `get_message_context`: messages immediately around one message
-- `get_group_info`: name, topic, admins and participants of a group
+- `get_group_info`: read cached group name, topic, admins and participants with no WhatsApp lookup. `refresh_group_info` explicitly updates the cache for an allowed group in advanced mode.
+- `manage_group`: rename, edit the topic, add or remove up to five participants, or leave one allowed group. It needs recent cached group metadata and operator approval through an elicitation-capable MCP host.
 - `screenshot`: render a WhatsApp-style PNG snapshot — the chat list, or one chat's message thread (headless alternative to browser screenshots)
   The chat list shows locally tracked unread messages and mentions. Reading the snapshot sends no read receipts.
 - `send_message`: send text to a phone number or JID, optionally quoting (`reply_to`) and mentioning

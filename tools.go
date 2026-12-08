@@ -13,6 +13,8 @@ import (
 // RegisterTools registers all WhatsApp MCP tools.
 func (h *Handler) RegisterTools(server *mcp.Server) {
 	if h.cfg.Advanced && !h.cfg.ReadOnly {
+		mcp.AddTool(server, &mcp.Tool{Name: "refresh_group_info", Description: "Explicitly refresh the local cache for one permitted WhatsApp group."}, h.toolRefreshGroup)
+		mcp.AddTool(server, &mcp.Tool{Name: "manage_group", Description: "With operator confirmation, rename or change the topic, change members, or leave one permitted group."}, h.toolGroupAdmin)
 		mcp.AddTool(server, &mcp.Tool{Name: "send_poll", Description: "Send one poll to a chat explicitly permitted by both allowlists."}, h.toolSendPoll)
 		mcp.AddTool(server, &mcp.Tool{Name: "backfill_history", Description: "Request a bounded batch of older messages from WhatsApp for one explicitly allowed chat."}, h.toolBackfill)
 	}
@@ -64,7 +66,7 @@ func (h *Handler) RegisterTools(server *mcp.Server) {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "get_group_info",
-		Description: "Get group metadata: name, topic, admins and participants.",
+		Description: "Read cached name, topic and participants locally. Use the explicit refresh tool if the cache is empty or stale.",
 	}, h.toolGetGroupInfo)
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -490,52 +492,6 @@ func (h *Handler) toolGetLastInteraction(ctx context.Context, req *mcp.CallToolR
 	return ok(msgToMap(msg))
 }
 
-// toolGetGroupInfo returns group metadata; a plain server query with no
-// side effects.
-func (h *Handler) toolGetGroupInfo(ctx context.Context, req *mcp.CallToolRequest, in groupInfoIn) (*mcp.CallToolResult, any, error) {
-	if in.GroupJID == "" {
-		return fail("group_jid is required")
-	}
-	jidStr := in.GroupJID
-	if !strings.Contains(jidStr, "@") {
-		jidStr += "@g.us"
-	}
-	j, err := types.ParseJID(jidStr)
-	if err != nil {
-		return fail("invalid group JID: %v", err)
-	}
-	if h.chatBlocked(j.String()) {
-		return fail("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
-	}
-	if !h.net().IsConnected() {
-		return fail("not connected to WhatsApp (still starting, or not paired: run `mcp-whatsapp pair`)")
-	}
-	info, err := h.net().GetGroupInfo(ctx, j)
-	if err != nil {
-		return fail("failed to get group info: %v", err)
-	}
-	participants := make([]map[string]any, 0, len(info.Participants))
-	for _, p := range info.Participants {
-		pjid := p.JID.ToNonAD().String()
-		participants = append(participants, map[string]any{
-			"jid":            pjid,
-			"name":           h.senderName(ctx, pjid, ""),
-			"is_admin":       p.IsAdmin,
-			"is_super_admin": p.IsSuperAdmin,
-		})
-	}
-	return ok(map[string]any{
-		"jid":               info.JID.String(),
-		"name":              info.Name,
-		"topic":             info.Topic,
-		"announce":          info.IsAnnounce,
-		"ephemeral":         info.IsEphemeral,
-		"participant_count": len(info.Participants),
-		"participants":      participants,
-	})
-}
-
-// toolMarkRead sends normal read receipts; native app behavior, no ban risk.
 func (h *Handler) toolMarkRead(ctx context.Context, req *mcp.CallToolRequest, in markReadIn) (*mcp.CallToolResult, any, error) {
 	if in.ChatJID == "" || len(in.MessageIDs) == 0 {
 		return fail("chat_jid and message_ids are required")
