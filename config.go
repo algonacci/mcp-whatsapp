@@ -11,6 +11,7 @@ const groqTranscribeURL = "https://api.groq.com/openai/v1/audio/transcriptions"
 
 // Config holds runtime configuration sourced from the environment.
 type Config struct {
+	Profile   string
 	StoreDir  string          // SQLite + media directory
 	ReadOnly  bool            // hides send/edit/delete tools
 	Allowlist map[string]bool // recipient JID users allowed for sending; empty = allow all

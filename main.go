@@ -25,10 +25,11 @@ var version = "0.1.0"
 
 func main() {
 	tightenUmask()
-	cfg := LoadConfig()
 	logf := log.New(os.Stderr, "mcp-whatsapp ", 0)
-
-	args := os.Args[1:]
+	cfg, args, err := selectProfile(LoadConfig(), os.Args[1:])
+	if err != nil {
+		logf.Fatal(err)
+	}
 	if len(args) > 0 {
 		switch args[0] {
 		case "pair":
