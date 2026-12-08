@@ -14,15 +14,15 @@ Post-fork additions (Dec 2026): offline digest server (`mcp-whatsapp digest --ch
 
 Optional auto-transcription of incoming voice notes (#4) uses Groq `whisper-large-v3` when a transcription key is set. Results are available as `transcript` in `list_messages` and `get_message_context`.
 
+- **#2 Release packaging.** Local GoReleaser builds CGO-free archives for Linux, macOS, and Windows on amd64 and arm64, with SHA-256 checksums. [PR #13](https://github.com/algonacci/mcp-whatsapp/pull/13)
+- **#3 Contact sync.** On connect, the server imports names from the local WhatsApp contact store and resolves known LID aliases to phone-number JIDs. [PR #11](https://github.com/algonacci/mcp-whatsapp/pull/11)
+- **#5 JSON history export.** `export_history` writes one chat or all visible chats to JSON under `<store>/exports`. [PR #12](https://github.com/algonacci/mcp-whatsapp/pull/12)
+- **#6 Webhook signing.** `MCP_WHATSAPP_WEBHOOK_SECRET` signs the raw JSON body with HMAC-SHA256. [PR #9](https://github.com/algonacci/mcp-whatsapp/pull/9)
+- **#7 Quoted media replies.** `send_file` and `send_audio_message` accept `reply_to` for a message in the destination chat. [PR #10](https://github.com/algonacci/mcp-whatsapp/pull/10)
+
 ## Now — low risk, small
 
-| # | Item | Upstream | Notes |
-|---|---|---|---|
-| 2 | Release automation (goreleaser → downloadable binaries per OS/arch) | — | makes "install to any agent machine" a one-liner |
-| 3 | Contact store sync on connect: pull whatsmeow's contact store into the `contacts` table so `sender_name` covers chats never observed live | #198, #375 | read-only, zero risk |
-| 5 | History export tool (JSON per chat / all chats, written under the private store) | #386, #385 | read-only |
-| 6 | Webhook HMAC signing (`MCP_WHATSAPP_WEBHOOK_SECRET`) | #326 | stops forged webhook consumers |
-| 7 | `send_file`/`send_audio_message` `reply_to` quoting | #404 | parity with `send_message` |
+No open items.
 
 ## Next — medium effort, low-to-moderate risk
 
