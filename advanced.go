@@ -64,6 +64,8 @@ func (h *Handler) executeAdvanced(ctx context.Context, req advancedRequest) (map
 		return h.requestHistory(ctx, req.Chat.ToNonAD(), req.Count)
 	case "poll":
 		return h.sendPoll(ctx, req)
+	case "block_contact":
+		return h.executeBlockContact(ctx, req)
 	case "refresh_group":
 		return h.refreshGroup(ctx, req.Chat.ToNonAD())
 	case "rename", "topic", "leave", "add", "remove":

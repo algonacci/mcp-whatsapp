@@ -19,6 +19,14 @@ Optional auto-transcription of incoming voice notes (#4) uses Groq `whisper-larg
 - **#5 JSON history export.** `export_history` writes one chat or all visible chats to JSON under `<store>/exports`. [PR #12](https://github.com/algonacci/mcp-whatsapp/pull/12)
 - **#6 Webhook signing.** `MCP_WHATSAPP_WEBHOOK_SECRET` signs the raw JSON body with HMAC-SHA256. [PR #9](https://github.com/algonacci/mcp-whatsapp/pull/9)
 - **#7 Quoted media replies.** `send_file` and `send_audio_message` accept `reply_to` for a message in the destination chat. [PR #10](https://github.com/algonacci/mcp-whatsapp/pull/10)
+- **#8 Scoped history backfill.** `backfill_history` requests a bounded batch for one explicitly allowed chat. The leader checks the request identifier before downloading a response and imports only matching history. [PR #18](https://github.com/algonacci/mcp-whatsapp/pull/18)
+- **#9 Polls.** `send_poll` uses the advanced-mode allowlists and send quota. `get_poll_tally` reads locally observed aggregate votes, including changes and withdrawals. [PR #19](https://github.com/algonacci/mcp-whatsapp/pull/19)
+- **#10 Group management.** `get_group_info` reads the local cache and `refresh_group_info` explicitly refreshes it. Group mutations require operator confirmation and the leader's admin rate limit. [PR #20](https://github.com/algonacci/mcp-whatsapp/pull/20)
+- **#11 Contact blocking and local chat deletion.** `block_contact` requires approval for the exact contact. `delete_local_chat` removes local history and cached media from the selected profile and guards against replaying purged history. [PR #21](https://github.com/algonacci/mcp-whatsapp/pull/21)
+- **#12 Multi-account profiles.** `--profile` isolates the session, database, media, exports, and leader lock for serve, pair, and digest. [PR #15](https://github.com/algonacci/mcp-whatsapp/pull/15)
+- **#13 Local MCPB bundles.** GoReleaser packages the stdio binary for Linux, macOS, and Windows on amd64 and arm64. [PR #16](https://github.com/algonacci/mcp-whatsapp/pull/16)
+- **#14 Untrusted output.** The MCP server and digest label data originating from WhatsApp, identify attachments, and bound text and response size while retaining valid JSON. [PR #14](https://github.com/algonacci/mcp-whatsapp/pull/14)
+- **#15 Unread and mentions.** Locally observed incoming messages and the linked account's own read activity drive screenshot badges without sending a receipt when rendered. [PR #17](https://github.com/algonacci/mcp-whatsapp/pull/17)
 
 ## Now — low risk, small
 
@@ -26,16 +34,7 @@ No open items.
 
 ## Next — medium effort, low-to-moderate risk
 
-| # | Item | Upstream | Notes |
-|---|---|---|---|
-| 8 | On-demand per-chat history backfill (request N older messages for one chat) | #364 | `BuildHistorySyncRequest` with the chat's last known message; rate-limit it — this one does talk to the server |
-| 9 | Polls: create polls via `send_poll`; tally votes (PollUpdateMessage decryption) | #187, #317 | creation is a normal message; vote decryption is the hard part |
-| 10 | Group management: rename, topic, add/remove participants, leave group | #356, #90 | admin actions — destructive, must stay behind allowlist + rate limit |
-| 11 | Block contact / delete chat | #395, #73 | destructive; needs explicit tool consent design |
-| 12 | Multi-account profiles (`--profile` → separate store dirs, one linked device each) | #357 | one active connection per profile |
-| 13 | DXT manifest + Smithery listing for one-click installs | #87, #51 | packaging only |
-| 14 | Prompt-injection hardening: fence untrusted message content in tool output, label media, stricter content truncation | #291, #409 | the lethal trifecta mitigation on the MCP side |
-| 15 | Unread/mention tracking (process own-message read receipts) → real unread badges in `screenshot` | — | read-only |
+No open items.
 
 ## Later — opt-in or philosophy-stretching
 

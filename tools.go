@@ -12,7 +12,11 @@ import (
 
 // RegisterTools registers all WhatsApp MCP tools.
 func (h *Handler) RegisterTools(server *mcp.Server) {
+	if !h.cfg.ReadOnly {
+		mcp.AddTool(server, &mcp.Tool{Name: "delete_local_chat", Description: "With explicit operator approval, delete one chat's data and cached media from the selected local profile."}, h.toolDeleteLocalChat)
+	}
 	if h.cfg.Advanced && !h.cfg.ReadOnly {
+		mcp.AddTool(server, &mcp.Tool{Name: "block_contact", Description: "With explicit operator approval, block one allowlisted WhatsApp contact."}, h.toolBlockContact)
 		mcp.AddTool(server, &mcp.Tool{Name: "refresh_group_info", Description: "Explicitly refresh the local cache for one permitted WhatsApp group."}, h.toolRefreshGroup)
 		mcp.AddTool(server, &mcp.Tool{Name: "manage_group", Description: "With operator confirmation, rename or change the topic, change members, or leave one permitted group."}, h.toolGroupAdmin)
 		mcp.AddTool(server, &mcp.Tool{Name: "send_poll", Description: "Send one poll to a chat explicitly permitted by both allowlists."}, h.toolSendPoll)
