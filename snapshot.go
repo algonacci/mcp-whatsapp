@@ -141,12 +141,24 @@ func renderChatList(cfg Config, s *Store, connected bool, ownUser string, limit 
 		return "", err
 	}
 	ctx := context.Background()
-	chats, err := s.ListChats(ctx, "", limit, 0, true, "last_active")
-	if err != nil {
-		return "", err
-	}
-	if len(chats) == 0 {
-		chats = []map[string]any{}
+	var chats []map[string]any
+	const batch = 50
+	for page := 0; len(chats) < limit; page++ {
+		rows, err := s.ListChats(ctx, "", batch, page, true, "last_active")
+		if err != nil {
+			return "", err
+		}
+		for _, c := range rows {
+			if jid, _ := c["jid"].(string); cfg.chatAllowed(jid) {
+				chats = append(chats, c)
+			}
+			if len(chats) == limit {
+				break
+			}
+		}
+		if len(rows) < batch {
+			break
+		}
 	}
 
 	const w, rowH, headerH = 420, 68, 72
@@ -201,6 +213,17 @@ func renderChatList(cfg Config, s *Store, connected bool, ownUser string, limit 
 		drawText(img, prevD, 66, top+44, cutToFit(prevD, preview, w-160))
 		if ts > 0 {
 			drawText(img, regD, w-74, top+22, shortTime(ts))
+		}
+		unread, mentions, err := s.unreadCounts(ctx, jid)
+		if err != nil {
+			return "", err
+		}
+		if unread > 0 {
+			badge := fmt.Sprintf("%d", unread)
+			if mentions > 0 {
+				badge += fmt.Sprintf(" @%d", mentions)
+			}
+			drawText(img, drawer(img, fonts.bold13, colAccent), w-74, top+45, badge)
 		}
 	}
 
