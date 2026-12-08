@@ -14,9 +14,11 @@ CREATE INDEX IF NOT EXISTS advanced_quota_window ON advanced_quota(bucket,starte
 `
 
 type advancedRequest struct {
-	Action string    `json:"action"`
-	Chat   types.JID `json:"chat"`
-	Count  int       `json:"count,omitempty"`
+	Action   string    `json:"action"`
+	Chat     types.JID `json:"chat"`
+	Count    int       `json:"count,omitempty"`
+	Question string    `json:"question,omitempty"`
+	Options  []string  `json:"options,omitempty"`
 }
 
 func (c Config) authorizeAdvanced(chat types.JID) error {
@@ -55,6 +57,8 @@ func (h *Handler) executeAdvanced(ctx context.Context, req advancedRequest) (map
 	switch req.Action {
 	case "backfill":
 		return h.requestHistory(ctx, req.Chat.ToNonAD(), req.Count)
+	case "poll":
+		return h.sendPoll(ctx, req)
 	default:
 		return nil, fmt.Errorf("unknown advanced operation")
 	}
