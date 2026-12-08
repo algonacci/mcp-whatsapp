@@ -98,8 +98,11 @@ func TestLeaderElectionAndTakeover(t *testing.T) {
 				}
 				return nil
 			},
-			register: func() { registers.Add(1) },
-			stop:     func() { active.Add(-1) },
+			register: func(context.Context) func() {
+				registers.Add(1)
+				return func() {}
+			},
+			stop: func() { active.Add(-1) },
 		}
 	}
 	start := func() (context.CancelFunc, chan struct{}) {
@@ -376,7 +379,7 @@ func TestLeaderReloadsDevicePairedMeanwhile(t *testing.T) {
 			local:    func() waNet { return &fakeNet{} },
 			paired:   func() bool { return paired },
 			connect:  func() error { connects.Add(1); return nil },
-			register: func() {},
+			register: func(context.Context) func() { return func() {} },
 			stop:     func() {},
 		})
 	}()

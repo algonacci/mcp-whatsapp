@@ -2,7 +2,7 @@
 
 MCP server to give client the ability to access WhatsApp.
 
-A single Go binary that speaks both the WhatsApp multi-device protocol ([whatsmeow](https://github.com/tulir/whatsmeow)) and Model Context Protocol over stdio — no REST bridge, no Python sidecar. Message history is stored locally in SQLite (WAL + FTS5); nothing leaves the machine except what WhatsApp itself needs, and the model only sees messages a tool call returns.
+A single Go binary that speaks both the WhatsApp multi-device protocol ([whatsmeow](https://github.com/tulir/whatsmeow)) and Model Context Protocol over stdio — no REST bridge, no Python sidecar. Message history is stored locally in SQLite (WAL + FTS5). Optional webhooks and transcription send data to their configured endpoints.
 
 ## Setup
 
@@ -47,9 +47,15 @@ Register in an MCP client:
 | `MCP_WHATSAPP_QUIET` | on | Message text is kept out of logs; `0` prints a preview of each stored message to stderr |
 | `MCP_WHATSAPP_DEBUG` | unset | `1` enables verbose whatsmeow protocol logging for the server (not for `pair`); debug logs can contain phone numbers and protocol payloads |
 | `MCP_WHATSAPP_WEBHOOK_URL` | unset | POSTs every stored message as JSON to this URL |
-| `MCP_WHATSAPP_TRANSCRIBE_URL` | unset | OpenAI-compatible transcription endpoint for `transcribe_audio` (e.g. Groq `https://api.groq.com/openai/v1/audio/transcriptions`) |
-| `MCP_WHATSAPP_TRANSCRIBE_KEY` | unset | Bearer token for the endpoint above |
+| `MCP_WHATSAPP_TRANSCRIBE_URL` | Groq when a key is set | OpenAI-compatible endpoint shared by automatic transcription and `transcribe_audio` |
+| `MCP_WHATSAPP_TRANSCRIBE_KEY` | unset | Bearer token for the endpoint. Setting it enables automatic transcription of incoming voice notes |
 | `MCP_WHATSAPP_TRANSCRIBE_MODEL` | `whisper-large-v3` | Model name sent to the endpoint |
+
+## Automatic voice-note transcription
+
+Set `MCP_WHATSAPP_TRANSCRIBE_KEY` on the server process to enable background transcription with Groq `whisper-large-v3`. Give each process that can become leader the same configuration. The leader sends newly received WhatsApp voice-note audio from chats permitted by `MCP_WHATSAPP_CHAT_ALLOWLIST` to the transcription endpoint, including when `MCP_WHATSAPP_AUTO_MEDIA` is off. The result is stored in SQLite and returned as `transcript` in `list_messages` and `get_message_context`.
+
+With an empty key, the MCP server runs normally with automatic transcription disabled. A keyless compatible endpoint can still be configured for manual `transcribe_audio` calls via `MCP_WHATSAPP_TRANSCRIBE_URL`. If the automatic queue fills or transcription fails, the original voice note stays available for manual transcription.
 
 ## Offline digest server
 

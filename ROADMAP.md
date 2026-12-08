@@ -12,14 +12,14 @@ Correctness/security/infra from upstream (all resolved by architecture or fixes)
 Features already built: `sender_name` resolution, `get_group_info`, `mark_read`, `screenshot` (chat list + thread PNG), reply quoting + mentions, `react_message`, send rate limit + audit log, webhook POST, read-side chat allowlist, auto-download media.
 Post-fork additions (Dec 2026): offline digest server (`mcp-whatsapp digest --chat`) — a second read-only MCP surface over SQLite (`PRAGMA query_only=1`), scoped to one chat at startup, no WhatsApp connection, no write tools (least-privilege surface for summarization jobs, part of #14); `MCP_WHATSAPP_QUIET` log suppression; QR refresh counter + `MCP_WHATSAPP_DEBUG` protocol logging; NULL-safe message row scans.
 
+Optional auto-transcription of incoming voice notes (#4) uses Groq `whisper-large-v3` when a transcription key is set. Results are available as `transcript` in `list_messages` and `get_message_context`.
+
 ## Now — low risk, small
 
 | # | Item | Upstream | Notes |
 |---|---|---|---|
-| 1 | CI: GitHub Actions (build + vet + test, cross-OS incl. Windows/CGO-free build check) | #149 | keeps the pure-Go promise honest |
 | 2 | Release automation (goreleaser → downloadable binaries per OS/arch) | — | makes "install to any agent machine" a one-liner |
 | 3 | Contact store sync on connect: pull whatsmeow's contact store into the `contacts` table so `sender_name` covers chats never observed live | #198, #375 | read-only, zero risk |
-| 4 | Auto-transcribe incoming voice notes when transcription is configured | #290 | extends `MCP_WHATSAPP_AUTO_MEDIA` |
 | 5 | History export tool (JSON per chat / all chats, written under the private store) | #386, #385 | read-only |
 | 6 | Webhook HMAC signing (`MCP_WHATSAPP_WEBHOOK_SECRET`) | #326 | stops forged webhook consumers |
 | 7 | `send_file`/`send_audio_message` `reply_to` quoting | #404 | parity with `send_message` |
@@ -43,7 +43,7 @@ Post-fork additions (Dec 2026): offline digest server (`mcp-whatsapp digest --ch
 |---|---|---|---|
 | 16 | Local web UI (read/reply in browser) | #409 | contradicts "no HTTP"; only as a separate opt-in binary or localhost-only flag |
 | 17 | Docker image | #296 | binary-first makes this optional |
-| 18 | Windows native validation (real device run, not just CI build) | #341 | CGO-free build already compiles |
+| 18 | Windows native validation with a live WhatsApp session | #341 | CGO-free build already compiles |
 | 19 | Status/newsletter read support | #310 | filtered today by design; would need an opt-in flag |
 
 ## Won't build

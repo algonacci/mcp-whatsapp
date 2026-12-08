@@ -72,7 +72,7 @@ type leaderHooks struct {
 	local    func() waNet
 	paired   func() bool
 	connect  func() error
-	register func()
+	register func(context.Context) func()
 	stop     func()
 }
 
@@ -108,7 +108,8 @@ func (h *Handler) lead(ctx context.Context, p rolePaths, rc roleConfig, hooks le
 	h.limiter.load(p.sends)
 	hooks.reload()
 	h.setNet(hooks.local())
-	hooks.register()
+	unregister := hooks.register(ctx)
+	defer unregister()
 
 	ln, err := listenLeader(p.sock)
 	if err != nil {

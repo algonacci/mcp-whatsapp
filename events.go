@@ -69,18 +69,24 @@ type extracted struct {
 	quotedText string
 	forwarded  bool
 	hasMedia   bool
+	voiceNote  bool
 }
 
-func (h *Handler) Register() {
-	h.wa().AddEventHandler(func(raw any) {
+func (h *Handler) Register(ctx context.Context) func() {
+	queue, stopTranscribing := h.startAutoTranscription(ctx)
+	client := h.wa()
+	id := client.AddEventHandler(func(raw any) {
 		switch evt := raw.(type) {
 		case *events.Message:
-			h.handleMessage(evt)
+			h.handleMessage(evt, queue)
 		case *events.HistorySync:
 			h.handleHistorySync(evt)
 		case *events.DeleteForMe:
 			if evt.MessageID != "" {
-				h.store.MarkDeleted(context.Background(), evt.ChatJID.String(), string(evt.MessageID), true)
+				chat, id := evt.ChatJID.String(), string(evt.MessageID)
+				if ok, _ := h.store.MarkDeleted(ctx, chat, id, true); ok {
+					queue.cancelNote(voiceNoteJob{chat: chat, id: id})
+				}
 			}
 		case *events.Connected:
 			h.log.Infof("connected to WhatsApp")
@@ -88,9 +94,13 @@ func (h *Handler) Register() {
 			h.log.Warnf("logged out: run `mcp-whatsapp pair` to link the device again")
 		}
 	})
+	return func() {
+		client.RemoveEventHandler(id)
+		stopTranscribing()
+	}
 }
 
-func (h *Handler) handleMessage(evt *events.Message) {
+func (h *Handler) handleMessage(evt *events.Message, queue *voiceTranscriptionQueue) {
 	ctx := context.Background()
 	info := evt.Info
 	msg := evt.Message
@@ -125,6 +135,7 @@ func (h *Handler) handleMessage(evt *events.Message) {
 	if proto := msg.GetProtocolMessage(); proto != nil && proto.GetType() == waE2E.ProtocolMessage_REVOKE {
 		if key := proto.GetKey(); key != nil && key.GetID() != "" {
 			if ok, _ := h.store.MarkDeleted(ctx, chatJID, key.GetID(), true); ok {
+				queue.cancelNote(voiceNoteJob{chat: chatJID, id: key.GetID()})
 				h.log.Infof("message %s in %s was deleted", key.GetID(), chatJID)
 			}
 		}
@@ -182,8 +193,14 @@ func (h *Handler) handleMessage(evt *events.Message) {
 		return
 	}
 
-	// Optional post-store hooks: auto-download attachments, webhook dispatch.
-	if h.cfg.AutoMedia && ex.hasMedia {
+	queued := false
+	if queue != nil && ex.voiceNote && !info.IsFromMe && evt.SourceWebMsg == nil && !h.chatBlocked(chatJID) {
+		queued = queue.enqueue(voiceNoteJob{chat: chatJID, id: info.ID})
+		if !queued {
+			h.log.Debugf("auto-transcribe: queue unavailable")
+		}
+	}
+	if h.cfg.AutoMedia && ex.hasMedia && !queued {
 		go func(chatJID, msgID string) {
 			if _, _, _, err := h.downloadMedia(context.Background(), chatJID, msgID); err != nil {
 				h.log.Debugf("auto media %s: %v", msgID, err)
@@ -365,6 +382,7 @@ func extractMessageData(msg *waE2E.Message) extracted {
 		fillMedia(&ex, "audio", aud.GetURL(), aud.GetDirectPath(), aud.GetMediaKey(),
 			aud.GetFileSHA256(), aud.GetFileEncSHA256(), aud.GetFileLength())
 		ex.msgType = "audio"
+		ex.voiceNote = ex.hasMedia && aud.GetPTT()
 
 	case msg.GetDocumentMessage() != nil:
 		doc := msg.GetDocumentMessage()

@@ -1,14 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"mime/multipart"
-	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -310,6 +305,8 @@ func msgToMap(m *MsgRow) map[string]any {
 	if m.Deleted {
 		out["deleted"] = true
 		out["content"] = ""
+	} else if m.Transcript != "" {
+		out["transcript"] = m.Transcript
 	}
 	return out
 }
@@ -663,7 +660,7 @@ func (h *Handler) toolGetMessageContext(ctx context.Context, req *mcp.CallToolRe
 	if h.chatBlocked(in.ChatJID) {
 		return fail("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
 	}
-	target, err := h.store.GetMessage(ctx, in.ChatJID, in.MessageID)
+	target, err := h.store.getMessage(ctx, in.ChatJID, in.MessageID, msgColsWithTranscript)
 	if err != nil {
 		return fail("database error: %v", err)
 	}
@@ -808,7 +805,7 @@ func (h *Handler) toolTranscribeAudio(ctx context.Context, req *mcp.CallToolRequ
 		return fail("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
 	}
 	if h.cfg.TranscribeURL == "" {
-		return fail("transcription not configured: set MCP_WHATSAPP_TRANSCRIBE_URL and MCP_WHATSAPP_TRANSCRIBE_KEY (OpenAI-compatible endpoint)")
+		return fail("transcription not configured: set MCP_WHATSAPP_TRANSCRIBE_KEY for Groq or MCP_WHATSAPP_TRANSCRIBE_URL for a compatible endpoint")
 	}
 	path, mediaType, _, err := h.downloadMedia(ctx, in.ChatJID, in.MessageID)
 	if err != nil {
@@ -817,70 +814,11 @@ func (h *Handler) toolTranscribeAudio(ctx context.Context, req *mcp.CallToolRequ
 	if mediaType != "audio" {
 		return fail("message media is %q, not audio", mediaType)
 	}
-	text, err := transcribeFile(h.cfg, path)
+	text, err := transcribeFile(ctx, h.cfg, path)
 	if err != nil {
 		return fail("transcription failed: %v", err)
 	}
 	return ok(map[string]any{"text": text, "file_path": path})
-}
-
-// transcribeFile posts an audio file to an OpenAI-compatible transcription
-// endpoint (OpenAI, Groq, local whisper server, ...).
-func transcribeFile(cfg Config, path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	if err := writer.WriteField("model", cfg.TranscribeModel); err != nil {
-		return "", err
-	}
-	if err := writer.WriteField("response_format", "json"); err != nil {
-		return "", err
-	}
-	part, err := writer.CreateFormFile("file", path)
-	if err != nil {
-		return "", err
-	}
-	if _, err := io.Copy(part, f); err != nil {
-		return "", err
-	}
-	if err := writer.Close(); err != nil {
-		return "", err
-	}
-
-	req, err := http.NewRequest(http.MethodPost, cfg.TranscribeURL, &body)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	if cfg.TranscribeKey != "" {
-		req.Header.Set("Authorization", "Bearer "+cfg.TranscribeKey)
-	}
-
-	client := &http.Client{Timeout: 120 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, preview(string(data), ""))
-	}
-	var out struct {
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal(data, &out); err != nil {
-		return "", fmt.Errorf("unexpected response format: %v", err)
-	}
-	return out.Text, nil
 }
 
 func clampInt(v, def, max int) int {
