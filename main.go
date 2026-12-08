@@ -17,11 +17,19 @@ import (
 	"github.com/mdp/qrterminal/v3"
 	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.mau.fi/whatsmeow"
+	waStore "go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 )
 
 var version = "0.1.0"
+
+func newServingClient(device *waStore.Device, debug bool) *whatsmeow.Client {
+	client := whatsmeow.NewClient(device, newStderrLogger("whatsmeow", debug))
+	client.ManualHistorySyncDownload = true
+	client.DisableManualHistorySyncReceipt = true
+	return client
+}
 
 func main() {
 	tightenUmask()
@@ -82,7 +90,7 @@ func runServe(cfg Config, logf *log.Logger) {
 		device = container.NewDevice()
 	}
 
-	client := whatsmeow.NewClient(device, newStderrLogger("whatsmeow", cfg.Debug))
+	client := newServingClient(device, cfg.Debug)
 	handler := &Handler{client: client, store: store, cfg: cfg, log: newStderrLogger("handler", false)}
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "mcp-whatsapp", Version: version}, nil)
@@ -100,7 +108,7 @@ func runServe(cfg Config, logf *log.Logger) {
 				}
 				if err != nil {
 					if errors.Is(err, sql.ErrNoRows) && client.Store.ID != nil {
-						client = whatsmeow.NewClient(container.NewDevice(), newStderrLogger("whatsmeow", cfg.Debug))
+						client = newServingClient(container.NewDevice(), cfg.Debug)
 						handler.setClient(client)
 					}
 					return
@@ -108,7 +116,7 @@ func runServe(cfg Config, logf *log.Logger) {
 				if sameDevice(d.ID, client.Store.ID) {
 					return
 				}
-				client = whatsmeow.NewClient(d, newStderrLogger("whatsmeow", cfg.Debug))
+				client = newServingClient(d, cfg.Debug)
 				handler.setClient(client)
 			},
 			local:    func() waNet { return client },

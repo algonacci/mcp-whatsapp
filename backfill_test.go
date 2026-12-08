@@ -19,8 +19,14 @@ import (
 
 type historyNet struct {
 	fakeNet
-	extra whatsmeow.SendRequestExtra
-	sent  *waE2E.Message
+	extra     whatsmeow.SendRequestExtra
+	sent      *waE2E.Message
+	downloads int
+}
+
+func (n *historyNet) Download(ctx context.Context, msg whatsmeow.DownloadableMessage) ([]byte, error) {
+	n.downloads++
+	return n.fakeNet.Download(ctx, msg)
 }
 
 func (n *historyNet) SendMessage(ctx context.Context, chat types.JID, msg *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
@@ -66,7 +72,13 @@ func TestBackfillIsScopedAndCorrelated(t *testing.T) {
 	if row, _ := h.store.GetMessage(ctx, chat.String(), "old"); row != nil {
 		t.Fatal("unsolicited history was imported")
 	}
-	evt.Notification = &waE2E.HistorySyncNotification{OriginalMessageID: proto.String(n.extra.ID)}
+	h.processHistoryNotification(ctx, h.wa(), &events.Message{Info: types.MessageInfo{MessageSource: types.MessageSource{IsFromMe: true}}, Message: &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{HistorySyncNotification: &waE2E.HistorySyncNotification{
+		SyncType: waE2E.HistorySyncType_ON_DEMAND.Enum(), OriginalMessageID: proto.String("unsolicited-notification"),
+	}}}})
+	if n.downloads != 0 {
+		t.Fatal("uncorrelated history notification caused a download")
+	}
+	evt.Notification = &waE2E.HistorySyncNotification{SyncType: waE2E.HistorySyncType_ON_DEMAND.Enum(), OriginalMessageID: proto.String(n.extra.ID)}
 	h.handleHistorySync(evt)
 	h.handleHistorySync(evt)
 	if row, err := h.store.GetMessage(ctx, chat.String(), "old"); err != nil || row == nil {
