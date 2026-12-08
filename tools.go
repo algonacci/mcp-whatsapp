@@ -29,6 +29,11 @@ func (h *Handler) RegisterTools(server *mcp.Server) {
 	}, h.toolListChats)
 
 	mcp.AddTool(server, &mcp.Tool{
+		Name:        "export_history",
+		Description: "Export stored messages from one or all visible WhatsApp chats into a private local JSON file.",
+	}, h.toolExportHistory)
+
+	mcp.AddTool(server, &mcp.Tool{
 		Name:        "get_chat",
 		Description: "Get WhatsApp chat metadata by JID.",
 	}, h.toolGetChat)
@@ -70,12 +75,12 @@ func (h *Handler) RegisterTools(server *mcp.Server) {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "send_file",
-		Description: "Send an image, video, audio or document file via WhatsApp with an optional caption.",
+		Description: "Send a file via WhatsApp with an optional caption and quoted reply.",
 	}, h.toolSendFile)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "send_audio_message",
-		Description: "Send any audio file as a playable WhatsApp voice note (converted to Opus via ffmpeg when needed).",
+		Description: "Send audio as a playable WhatsApp voice note with an optional quoted reply.",
 	}, h.toolSendAudioMessage)
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -193,11 +198,13 @@ type sendFileIn struct {
 	Recipient string `json:"recipient" jsonschema:"phone number (country code, no +) or JID"`
 	MediaPath string `json:"media_path" jsonschema:"absolute path of the file to send"`
 	Caption   string `json:"caption,omitempty" jsonschema:"optional caption"`
+	ReplyTo   string `json:"reply_to,omitempty" jsonschema:"ID of a message to quote in the recipient chat"`
 }
 
 type sendAudioIn struct {
 	Recipient string `json:"recipient" jsonschema:"phone number (country code, no +) or JID"`
 	MediaPath string `json:"media_path" jsonschema:"absolute path of the audio file"`
+	ReplyTo   string `json:"reply_to,omitempty" jsonschema:"ID of a message to quote in the recipient chat"`
 }
 
 type downloadMediaIn struct {
@@ -317,7 +324,7 @@ func (h *Handler) toolSearchContacts(ctx context.Context, req *mcp.CallToolReque
 	if in.Query == "" {
 		return fail("query is required")
 	}
-	contacts, err := h.store.SearchContacts(ctx, in.Query)
+	contacts, err := h.store.SearchContacts(ctx, in.Query, h.cfg.ChatAllowlist)
 	if err != nil {
 		return fail("database error: %v", err)
 	}
@@ -419,7 +426,7 @@ func (h *Handler) toolGetDirectChat(ctx context.Context, req *mcp.CallToolReques
 	if in.SenderPhoneNumber == "" {
 		return fail("sender_phone_number is required")
 	}
-	chats, err := h.store.SearchContacts(ctx, in.SenderPhoneNumber)
+	chats, err := h.store.SearchContacts(ctx, in.SenderPhoneNumber, h.cfg.ChatAllowlist)
 	if err != nil {
 		return fail("database error: %v", err)
 	}
@@ -430,7 +437,11 @@ func (h *Handler) toolGetDirectChat(ctx context.Context, req *mcp.CallToolReques
 			return ok(chat)
 		}
 	}
-	chat, err := h.store.GetChat(ctx, in.SenderPhoneNumber+"@s.whatsapp.net", true)
+	chatJID := in.SenderPhoneNumber + "@s.whatsapp.net"
+	if h.chatBlocked(chatJID) {
+		return fail("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
+	}
+	chat, err := h.store.GetChat(ctx, chatJID, true)
 	if err != nil {
 		return fail("database error: %v", err)
 	}
@@ -716,6 +727,36 @@ func (h *Handler) toolSendMessage(ctx context.Context, req *mcp.CallToolRequest,
 	return ok(map[string]any{"message": "sent", "message_id": row.ID, "chat_jid": row.ChatJID})
 }
 
+func (h *Handler) mediaReplyTarget(ctx context.Context, to types.JID, id string) (*MsgRow, error) {
+	if id == "" {
+		return nil, nil
+	}
+	to = to.ToNonAD()
+	if h.chatBlocked(to.String()) {
+		return nil, fmt.Errorf("reply target is outside MCP_WHATSAPP_CHAT_ALLOWLIST")
+	}
+	reply, err := h.store.GetMessage(ctx, to.String(), id)
+	if err != nil {
+		return nil, err
+	}
+	if client := h.wa(); reply == nil && client != nil && client.Store != nil && client.Store.LIDs != nil {
+		alternate, err := client.Store.GetAltJID(ctx, to)
+		if err != nil {
+			return nil, err
+		}
+		if !alternate.IsEmpty() {
+			reply, err = h.store.GetMessage(ctx, alternate.ToNonAD().String(), id)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if reply == nil || reply.Deleted {
+		return nil, fmt.Errorf("reply target %s is unavailable in this chat", id)
+	}
+	return reply, nil
+}
+
 func (h *Handler) toolSendFile(ctx context.Context, req *mcp.CallToolRequest, in sendFileIn) (*mcp.CallToolResult, any, error) {
 	if in.Recipient == "" || in.MediaPath == "" {
 		return fail("recipient and media_path are required")
@@ -727,7 +768,11 @@ func (h *Handler) toolSendFile(ctx context.Context, req *mcp.CallToolRequest, in
 	if guard := h.guarded(j.User); guard != "" {
 		return fail("%s", guard)
 	}
-	row, err := h.sendFile(ctx, j, in.MediaPath, in.Caption)
+	reply, err := h.mediaReplyTarget(ctx, j, in.ReplyTo)
+	if err != nil {
+		return fail("%v", err)
+	}
+	row, err := h.sendFile(ctx, j, in.MediaPath, in.Caption, reply)
 	if err != nil {
 		return fail("failed to send file: %v", err)
 	}
@@ -745,7 +790,11 @@ func (h *Handler) toolSendAudioMessage(ctx context.Context, req *mcp.CallToolReq
 	if guard := h.guarded(j.User); guard != "" {
 		return fail("%s", guard)
 	}
-	row, err := h.sendVoiceNote(ctx, j, in.MediaPath)
+	reply, err := h.mediaReplyTarget(ctx, j, in.ReplyTo)
+	if err != nil {
+		return fail("%v", err)
+	}
+	row, err := h.sendVoiceNote(ctx, j, in.MediaPath, reply)
 	if err != nil {
 		return fail("failed to send audio message: %v", err)
 	}

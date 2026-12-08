@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -72,6 +75,12 @@ type extracted struct {
 	voiceNote  bool
 }
 
+func (ex *extracted) readContext(ctx *waE2E.ContextInfo) {
+	ex.forwarded = ctx.GetIsForwarded()
+	ex.quotedID = ctx.GetStanzaID()
+	ex.quotedText = firstText(ctx.GetQuotedMessage())
+}
+
 func (h *Handler) Register(ctx context.Context) func() {
 	queue, stopTranscribing := h.startAutoTranscription(ctx)
 	client := h.wa()
@@ -90,6 +99,9 @@ func (h *Handler) Register(ctx context.Context) func() {
 			}
 		case *events.Connected:
 			h.log.Infof("connected to WhatsApp")
+			if err := h.syncContacts(ctx, client.Store); err != nil {
+				h.log.Warnf("contact sync: %v", err)
+			}
 		case *events.LoggedOut:
 			h.log.Warnf("logged out: run `mcp-whatsapp pair` to link the device again")
 		}
@@ -238,7 +250,18 @@ func (h *Handler) notifyWebhook(row *MsgRow) {
 	if err != nil {
 		return
 	}
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Post(h.cfg.WebhookURL, "application/json", bytes.NewReader(payload))
+	req, err := http.NewRequest(http.MethodPost, h.cfg.WebhookURL, bytes.NewReader(payload))
+	if err != nil {
+		h.log.Debugf("webhook: %v", err)
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if h.cfg.WebhookSecret != "" {
+		mac := hmac.New(sha256.New, []byte(h.cfg.WebhookSecret))
+		mac.Write(payload)
+		req.Header.Set("X-Webhook-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
 	if err != nil {
 		h.log.Debugf("webhook: %v", err)
 		return
@@ -357,14 +380,11 @@ func extractMessageData(msg *waE2E.Message) extracted {
 		ext := msg.GetExtendedTextMessage()
 		ex.content = ext.GetText()
 		ex.msgType = "text"
-		if ci := ext.GetContextInfo(); ci != nil {
-			ex.forwarded = ci.GetIsForwarded()
-			ex.quotedID = ci.GetStanzaID()
-			ex.quotedText = firstText(ci.GetQuotedMessage())
-		}
+		ex.readContext(ext.GetContextInfo())
 
 	case msg.GetImageMessage() != nil:
 		img := msg.GetImageMessage()
+		ex.readContext(img.GetContextInfo())
 		fillMedia(&ex, "image", img.GetURL(), img.GetDirectPath(), img.GetMediaKey(),
 			img.GetFileSHA256(), img.GetFileEncSHA256(), img.GetFileLength())
 		ex.caption = img.GetCaption()
@@ -372,6 +392,7 @@ func extractMessageData(msg *waE2E.Message) extracted {
 
 	case msg.GetVideoMessage() != nil:
 		vid := msg.GetVideoMessage()
+		ex.readContext(vid.GetContextInfo())
 		fillMedia(&ex, "video", vid.GetURL(), vid.GetDirectPath(), vid.GetMediaKey(),
 			vid.GetFileSHA256(), vid.GetFileEncSHA256(), vid.GetFileLength())
 		ex.caption = vid.GetCaption()
@@ -379,6 +400,7 @@ func extractMessageData(msg *waE2E.Message) extracted {
 
 	case msg.GetAudioMessage() != nil:
 		aud := msg.GetAudioMessage()
+		ex.readContext(aud.GetContextInfo())
 		fillMedia(&ex, "audio", aud.GetURL(), aud.GetDirectPath(), aud.GetMediaKey(),
 			aud.GetFileSHA256(), aud.GetFileEncSHA256(), aud.GetFileLength())
 		ex.msgType = "audio"
@@ -386,6 +408,7 @@ func extractMessageData(msg *waE2E.Message) extracted {
 
 	case msg.GetDocumentMessage() != nil:
 		doc := msg.GetDocumentMessage()
+		ex.readContext(doc.GetContextInfo())
 		fillMedia(&ex, "document", doc.GetURL(), doc.GetDirectPath(), doc.GetMediaKey(),
 			doc.GetFileSHA256(), doc.GetFileEncSHA256(), doc.GetFileLength())
 		ex.filename = doc.GetFileName()
@@ -529,10 +552,8 @@ func (h *Handler) senderName(ctx context.Context, senderJID, pushName string) st
 	}
 	if jid, err := types.ParseJID(senderJID); err == nil {
 		if contact, err := h.wa().Store.Contacts.GetContact(ctx, jid); err == nil {
-			for _, candidate := range []string{contact.FullName, contact.FirstName, contact.BusinessName, contact.PushName} {
-				if candidate != "" {
-					return candidate
-				}
+			if name := contactDisplayName(contact); name != "" {
+				return name
 			}
 		}
 	}

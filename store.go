@@ -224,18 +224,42 @@ func (s *Store) UpsertChat(ctx context.Context, jid, name string, ts int64) erro
 	return err
 }
 
+const upsertContactSQL = `
+		INSERT INTO contacts (jid, name, updated) VALUES (?, ?, ?)
+		ON CONFLICT(jid) DO UPDATE SET
+			name = CASE WHEN excluded.name != '' THEN excluded.name ELSE contacts.name END,
+			updated = excluded.updated`
+
 // UpsertContact records the display name for a JID.
 func (s *Store) UpsertContact(ctx context.Context, jid, name string) error {
 	if jid == "" || name == "" {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO contacts (jid, name, updated) VALUES (?, ?, ?)
-		ON CONFLICT(jid) DO UPDATE SET
-			name = CASE WHEN excluded.name != '' THEN excluded.name ELSE contacts.name END,
-			updated = excluded.updated
-	`, jid, name, time.Now().Unix())
+	_, err := s.db.ExecContext(ctx, upsertContactSQL, jid, name, time.Now().Unix())
 	return err
+}
+
+func (s *Store) syncContactNames(ctx context.Context, names map[string]string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, upsertContactSQL)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	now := time.Now().Unix()
+	for jid, name := range names {
+		if _, err := stmt.ExecContext(ctx, jid, name, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // StoreMessage inserts or updates a message row and keeps the FTS index in
@@ -449,12 +473,22 @@ func (s *Store) GetChatName(ctx context.Context, chatJID string) string {
 }
 
 // SearchContacts finds contacts by name or phone/JID substring.
-func (s *Store) SearchContacts(ctx context.Context, query string) ([]map[string]any, error) {
-	rows, err := s.db.QueryContext(ctx, `
+func (s *Store) SearchContacts(ctx context.Context, query string, allowlist map[string]bool) ([]map[string]any, error) {
+	sqlQuery := `
 		SELECT jid, name FROM contacts
-		WHERE (name LIKE ? OR jid LIKE ?) AND jid NOT LIKE '%@g.us'
-		ORDER BY name COLLATE NOCASE, jid LIMIT 50`,
-		"%"+query+"%", "%"+query+"%")
+		WHERE (name LIKE ? OR jid LIKE ?) AND jid NOT LIKE '%@g.us'`
+	args := []any{"%" + query + "%", "%" + query + "%"}
+	if len(allowlist) != 0 {
+		var placeholders []string
+		for user, allowed := range allowlist {
+			if allowed {
+				placeholders = append(placeholders, "?")
+				args = append(args, user)
+			}
+		}
+		sqlQuery += ` AND substr(jid, 1, instr(jid || '@', '@') - 1) IN (` + strings.Join(placeholders, ",") + `)`
+	}
+	rows, err := s.db.QueryContext(ctx, sqlQuery+` ORDER BY name COLLATE NOCASE, jid LIMIT 50`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -773,26 +807,24 @@ func (s *Store) GetSenderName(ctx context.Context, senderJID string) string {
 func scanMsgRows(rows *sql.Rows) ([]*MsgRow, error) {
 	var out []*MsgRow
 	for rows.Next() {
-		var m MsgRow
-		var isFromMe, edited, forwarded, deleted int
-		err := rows.Scan(&m.ID, &m.ChatJID, &m.Sender, &m.Content, &m.Timestamp, &isFromMe,
-			&m.MessageType, &m.MediaType, &m.Filename, &m.URL, &m.DirectPath,
-			&m.MediaKey, &m.FileSHA256, &m.FileEncSHA, &m.FileLength,
-			&m.Caption, &edited, &m.EditTS, &forwarded, &deleted, &m.QuotedID, &m.QuotedText,
-			&m.SenderName, &m.Transcript)
+		m, err := scanMessage(rows)
 		if err != nil {
 			return nil, err
 		}
-		m.IsFromMe = isFromMe == 1
-		m.Edited = edited == 1
-		m.Forwarded = forwarded == 1
-		m.Deleted = deleted == 1
-		out = append(out, &m)
+		out = append(out, m)
 	}
 	return out, rows.Err()
 }
 
 func scanMsgRow(row *sql.Row) (*MsgRow, error) {
+	m, err := scanMessage(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return m, err
+}
+
+func scanMessage(row interface{ Scan(...any) error }) (*MsgRow, error) {
 	var m MsgRow
 	var isFromMe, edited, forwarded, deleted int
 	err := row.Scan(&m.ID, &m.ChatJID, &m.Sender, &m.Content, &m.Timestamp, &isFromMe,
@@ -800,9 +832,6 @@ func scanMsgRow(row *sql.Row) (*MsgRow, error) {
 		&m.MediaKey, &m.FileSHA256, &m.FileEncSHA, &m.FileLength,
 		&m.Caption, &edited, &m.EditTS, &forwarded, &deleted, &m.QuotedID, &m.QuotedText,
 		&m.SenderName, &m.Transcript)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, err
 	}

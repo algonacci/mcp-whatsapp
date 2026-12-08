@@ -329,7 +329,7 @@ func TestReactionAndPollStored(t *testing.T) {
 func TestContactSearch(t *testing.T) {
 	s := testStore(t)
 	seedMessages(t, s)
-	contacts, err := s.SearchContacts(context.Background(), "Budi")
+	contacts, err := s.SearchContacts(context.Background(), "Budi", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
