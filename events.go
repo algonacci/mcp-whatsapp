@@ -73,12 +73,14 @@ type extracted struct {
 	forwarded  bool
 	hasMedia   bool
 	voiceNote  bool
+	mentions   []string
 }
 
 func (ex *extracted) readContext(ctx *waE2E.ContextInfo) {
 	ex.forwarded = ctx.GetIsForwarded()
 	ex.quotedID = ctx.GetStanzaID()
 	ex.quotedText = firstText(ctx.GetQuotedMessage())
+	ex.mentions = ctx.GetMentionedJID()
 }
 
 func (h *Handler) Register(ctx context.Context) func() {
@@ -90,6 +92,14 @@ func (h *Handler) Register(ctx context.Context) func() {
 			h.handleMessage(evt, queue)
 		case *events.HistorySync:
 			h.handleHistorySync(evt)
+		case *events.Receipt:
+			h.observeOwnReceipt(ctx, evt)
+		case *events.MarkChatAsRead:
+			if evt.Action.GetRead() && !h.chatBlocked(evt.JID.String()) {
+				if err := h.store.recordReadThrough(ctx, evt.JID.String(), evt.Action.GetMessageRange().GetLastMessageTimestamp()); err != nil {
+					h.log.Warnf("store chat read state: %v", err)
+				}
+			}
 		case *events.DeleteForMe:
 			if evt.MessageID != "" {
 				chat, id := evt.ChatJID.String(), string(evt.MessageID)
@@ -203,6 +213,11 @@ func (h *Handler) handleMessage(evt *events.Message, queue *voiceTranscriptionQu
 	if err := h.store.StoreMessage(ctx, row); err != nil {
 		h.log.Warnf("failed to store message %s in %s: %v", info.ID, chatJID, err)
 		return
+	}
+	if !info.IsFromMe && evt.SourceWebMsg == nil && ex.msgType != "reaction" && !h.chatBlocked(chatJID) {
+		if err := h.store.observeIncoming(ctx, chatJID, info.ID, h.mentionedSelf(ctx, ex.mentions)); err != nil {
+			h.log.Warnf("store unread state: %v", err)
+		}
 	}
 
 	queued := false

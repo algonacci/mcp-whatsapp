@@ -548,20 +548,18 @@ func (h *Handler) toolMarkRead(ctx context.Context, req *mcp.CallToolRequest, in
 	if err != nil {
 		return fail("invalid chat JID: %v", err)
 	}
-	user := jidUserPart(in.ChatJID)
 	bySender := map[string][]types.MessageID{}
 	marked, missing := 0, []string{}
 	for _, id := range in.MessageIDs {
-		msg, err := h.store.GetMessageFlexible(ctx, in.ChatJID, user, id)
+		msg, err := h.store.GetMessage(ctx, in.ChatJID, id)
 		if err != nil {
 			return fail("database error: %v", err)
 		}
-		if msg == nil || msg.IsFromMe {
+		if msg == nil || msg.IsFromMe || msg.Deleted {
 			missing = append(missing, id)
 			continue
 		}
 		bySender[msg.Sender] = append(bySender[msg.Sender], id)
-		marked++
 	}
 	receipts := map[string]int{}
 	for senderStr, ids := range bySender {
@@ -572,6 +570,10 @@ func (h *Handler) toolMarkRead(ctx context.Context, req *mcp.CallToolRequest, in
 		if err := h.net().MarkRead(ctx, ids, time.Now(), chat, sender); err != nil {
 			return fail("failed to send receipt: %v", err)
 		}
+		if err := h.store.recordReadIDs(ctx, in.ChatJID, ids); err != nil {
+			return fail("receipt sent but local read state could not be saved: %v", err)
+		}
+		marked += len(ids)
 		receipts[senderStr] = len(ids)
 	}
 	return ok(map[string]any{"message": fmt.Sprintf("marked %d message(s) read", marked), "receipts": receipts, "skipped": missing})

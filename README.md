@@ -115,6 +115,7 @@ Use it for agent jobs that process untrusted message content — summarization/d
 - `get_message_context`: messages immediately around one message
 - `get_group_info`: name, topic, admins and participants of a group
 - `screenshot`: render a WhatsApp-style PNG snapshot — the chat list, or one chat's message thread (headless alternative to browser screenshots)
+  The chat list shows locally tracked unread messages and mentions. Reading the snapshot sends no read receipts.
 - `send_message`: send text to a phone number or JID, optionally quoting (`reply_to`) and mentioning
 - `send_file`: send image/video/audio/document with an optional caption and `reply_to` message ID from the destination chat
 - `send_audio_message`: send any audio as a playable voice note (Opus conversion via ffmpeg when needed), optionally quoting a message in the destination chat with `reply_to`
