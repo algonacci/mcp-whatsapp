@@ -29,7 +29,8 @@ type Config struct {
 	Debug bool
 
 	// WebhookURL receives a POST per stored message (optional).
-	WebhookURL string
+	WebhookURL    string
+	WebhookSecret string
 
 	// MaxSendsPerMinute caps outgoing actions per rolling minute; 0 = default
 	// (20), negative disables the limit.
@@ -58,6 +59,7 @@ func LoadConfig() Config {
 	cfg.Quiet = !envIsFalse("MCP_WHATSAPP_QUIET")
 	cfg.Debug = envIsTrue("MCP_WHATSAPP_DEBUG")
 	cfg.WebhookURL = os.Getenv("MCP_WHATSAPP_WEBHOOK_URL")
+	cfg.WebhookSecret = os.Getenv("MCP_WHATSAPP_WEBHOOK_SECRET")
 	cfg.MaxSendsPerMinute = envInt("MCP_WHATSAPP_MAX_SENDS_PER_MINUTE", 20)
 	return cfg
 }
