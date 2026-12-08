@@ -44,12 +44,11 @@ func (h *Handler) sendText(ctx context.Context, to types.JID, text string, reply
 
 	msg := &waE2E.Message{}
 	if replyTo != nil || len(mentioned) > 0 {
-		ci := &waE2E.ContextInfo{MentionedJID: mentioned}
-		if replyTo != nil {
-			ci.StanzaID = proto.String(replyTo.ID)
-			ci.Participant = proto.String(replyTo.Sender)
-			ci.QuotedMessage = &waE2E.Message{Conversation: proto.String(truncateRunes(replyTo.Content, 500))}
+		ci := replyContext(replyTo)
+		if ci == nil {
+			ci = &waE2E.ContextInfo{}
 		}
+		ci.MentionedJID = mentioned
 		msg.ExtendedTextMessage = &waE2E.ExtendedTextMessage{Text: proto.String(text), ContextInfo: ci}
 	} else {
 		msg.Conversation = proto.String(text)
@@ -77,10 +76,21 @@ func quotedIDOf(m *MsgRow) string {
 	return m.ID
 }
 
+func replyContext(reply *MsgRow) *waE2E.ContextInfo {
+	if reply == nil {
+		return nil
+	}
+	return &waE2E.ContextInfo{
+		StanzaID:      proto.String(reply.ID),
+		Participant:   proto.String(reply.Sender),
+		QuotedMessage: &waE2E.Message{Conversation: proto.String(truncateRunes(reply.Content, 500))},
+	}
+}
+
 // sendFile uploads and sends an image, video, audio or document. Documents
 // always carry their real MIME type and file name (otherwise WhatsApp shows
 // them as unnamed .bin files).
-func (h *Handler) sendFile(ctx context.Context, to types.JID, path, caption string) (*MsgRow, error) {
+func (h *Handler) sendFile(ctx context.Context, to types.JID, path, caption string, reply *MsgRow) (*MsgRow, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read media file: %v", err)
@@ -89,6 +99,7 @@ func (h *Handler) sendFile(ctx context.Context, to types.JID, path, caption stri
 	mediaType, mimeType := classifyMedia(path, data)
 	base := filepath.Base(path)
 	msg := &waE2E.Message{}
+	quote := replyContext(reply)
 
 	resp, err := h.net().Upload(withRecipient(ctx, to), data, mediaType)
 	if err != nil {
@@ -98,6 +109,7 @@ func (h *Handler) sendFile(ctx context.Context, to types.JID, path, caption stri
 	switch mediaType {
 	case whatsmeow.MediaImage:
 		msg.ImageMessage = &waE2E.ImageMessage{
+			ContextInfo:   quote,
 			Caption:       proto.String(caption),
 			Mimetype:      proto.String(mimeType),
 			URL:           &resp.URL,
@@ -109,6 +121,7 @@ func (h *Handler) sendFile(ctx context.Context, to types.JID, path, caption stri
 		}
 	case whatsmeow.MediaVideo:
 		msg.VideoMessage = &waE2E.VideoMessage{
+			ContextInfo:   quote,
 			Caption:       proto.String(caption),
 			Mimetype:      proto.String(mimeType),
 			URL:           &resp.URL,
@@ -120,6 +133,7 @@ func (h *Handler) sendFile(ctx context.Context, to types.JID, path, caption stri
 		}
 	case whatsmeow.MediaAudio:
 		msg.AudioMessage = &waE2E.AudioMessage{
+			ContextInfo:   quote,
 			Mimetype:      proto.String(mimeType),
 			URL:           &resp.URL,
 			DirectPath:    &resp.DirectPath,
@@ -130,6 +144,7 @@ func (h *Handler) sendFile(ctx context.Context, to types.JID, path, caption stri
 		}
 	default:
 		msg.DocumentMessage = &waE2E.DocumentMessage{
+			ContextInfo:   quote,
 			Title:         proto.String(base),
 			FileName:      proto.String(base),
 			Caption:       proto.String(caption),
@@ -156,12 +171,12 @@ func (h *Handler) sendFile(ctx context.Context, to types.JID, path, caption stri
 	case whatsmeow.MediaAudio:
 		storeType = "audio"
 	}
-	return h.storeOutgoing(sendResp, caption, storeType, storeType, base, "")
+	return h.storeOutgoing(sendResp, caption, storeType, storeType, base, quotedIDOf(reply))
 }
 
 // sendVoiceNote sends any audio file as a playable WhatsApp voice note (PTT).
 // Non-Opus input is converted via ffmpeg; the temp file is removed afterwards.
-func (h *Handler) sendVoiceNote(ctx context.Context, to types.JID, path string) (*MsgRow, error) {
+func (h *Handler) sendVoiceNote(ctx context.Context, to types.JID, path string, reply *MsgRow) (*MsgRow, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read audio file: %v", err)
@@ -200,6 +215,7 @@ func (h *Handler) sendVoiceNote(ctx context.Context, to types.JID, path string) 
 	}
 
 	msg := &waE2E.Message{AudioMessage: &waE2E.AudioMessage{
+		ContextInfo:   replyContext(reply),
 		Mimetype:      proto.String("audio/ogg; codecs=opus"),
 		URL:           &resp.URL,
 		DirectPath:    &resp.DirectPath,
@@ -215,7 +231,7 @@ func (h *Handler) sendVoiceNote(ctx context.Context, to types.JID, path string) 
 	if err != nil {
 		return nil, err
 	}
-	return h.storeOutgoing(sendResp, "", "audio", "audio", filepath.Base(cleanPath), "")
+	return h.storeOutgoing(sendResp, "", "audio", "audio", filepath.Base(cleanPath), quotedIDOf(reply))
 }
 
 // storeOutgoing records a message sent by this client (whatsmeow does not emit

@@ -22,7 +22,6 @@ Optional auto-transcription of incoming voice notes (#4) uses Groq `whisper-larg
 | 3 | Contact store sync on connect: pull whatsmeow's contact store into the `contacts` table so `sender_name` covers chats never observed live | #198, #375 | read-only, zero risk |
 | 5 | History export tool (JSON per chat / all chats, written under the private store) | #386, #385 | read-only |
 | 6 | Webhook HMAC signing (`MCP_WHATSAPP_WEBHOOK_SECRET`) | #326 | stops forged webhook consumers |
-| 7 | `send_file`/`send_audio_message` `reply_to` quoting | #404 | parity with `send_message` |
 
 ## Next — medium effort, low-to-moderate risk
 

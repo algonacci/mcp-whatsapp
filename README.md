@@ -93,8 +93,8 @@ Use it for agent jobs that process untrusted message content — summarization/d
 - `get_group_info`: name, topic, admins and participants of a group
 - `screenshot`: render a WhatsApp-style PNG snapshot — the chat list, or one chat's message thread (headless alternative to browser screenshots)
 - `send_message`: send text to a phone number or JID, optionally quoting (`reply_to`) and mentioning
-- `send_file`: send image/video/audio/document with optional caption (real MIME type + filename; no more `.bin` attachments)
-- `send_audio_message`: send any audio as a playable voice note (Opus conversion via ffmpeg when needed)
+- `send_file`: send image/video/audio/document with an optional caption and `reply_to` message ID from the destination chat
+- `send_audio_message`: send any audio as a playable voice note (Opus conversion via ffmpeg when needed), optionally quoting a message in the destination chat with `reply_to`
 - `react_message`: react to a message with an emoji (like a phone does)
 - `mark_read`: send read receipts for messages in a chat
 - `download_media`: download a message's media and return the local path

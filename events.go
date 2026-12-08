@@ -72,6 +72,12 @@ type extracted struct {
 	voiceNote  bool
 }
 
+func (ex *extracted) readContext(ctx *waE2E.ContextInfo) {
+	ex.forwarded = ctx.GetIsForwarded()
+	ex.quotedID = ctx.GetStanzaID()
+	ex.quotedText = firstText(ctx.GetQuotedMessage())
+}
+
 func (h *Handler) Register(ctx context.Context) func() {
 	queue, stopTranscribing := h.startAutoTranscription(ctx)
 	client := h.wa()
@@ -357,14 +363,11 @@ func extractMessageData(msg *waE2E.Message) extracted {
 		ext := msg.GetExtendedTextMessage()
 		ex.content = ext.GetText()
 		ex.msgType = "text"
-		if ci := ext.GetContextInfo(); ci != nil {
-			ex.forwarded = ci.GetIsForwarded()
-			ex.quotedID = ci.GetStanzaID()
-			ex.quotedText = firstText(ci.GetQuotedMessage())
-		}
+		ex.readContext(ext.GetContextInfo())
 
 	case msg.GetImageMessage() != nil:
 		img := msg.GetImageMessage()
+		ex.readContext(img.GetContextInfo())
 		fillMedia(&ex, "image", img.GetURL(), img.GetDirectPath(), img.GetMediaKey(),
 			img.GetFileSHA256(), img.GetFileEncSHA256(), img.GetFileLength())
 		ex.caption = img.GetCaption()
@@ -372,6 +375,7 @@ func extractMessageData(msg *waE2E.Message) extracted {
 
 	case msg.GetVideoMessage() != nil:
 		vid := msg.GetVideoMessage()
+		ex.readContext(vid.GetContextInfo())
 		fillMedia(&ex, "video", vid.GetURL(), vid.GetDirectPath(), vid.GetMediaKey(),
 			vid.GetFileSHA256(), vid.GetFileEncSHA256(), vid.GetFileLength())
 		ex.caption = vid.GetCaption()
@@ -379,6 +383,7 @@ func extractMessageData(msg *waE2E.Message) extracted {
 
 	case msg.GetAudioMessage() != nil:
 		aud := msg.GetAudioMessage()
+		ex.readContext(aud.GetContextInfo())
 		fillMedia(&ex, "audio", aud.GetURL(), aud.GetDirectPath(), aud.GetMediaKey(),
 			aud.GetFileSHA256(), aud.GetFileEncSHA256(), aud.GetFileLength())
 		ex.msgType = "audio"
@@ -386,6 +391,7 @@ func extractMessageData(msg *waE2E.Message) extracted {
 
 	case msg.GetDocumentMessage() != nil:
 		doc := msg.GetDocumentMessage()
+		ex.readContext(doc.GetContextInfo())
 		fillMedia(&ex, "document", doc.GetURL(), doc.GetDirectPath(), doc.GetMediaKey(),
 			doc.GetFileSHA256(), doc.GetFileEncSHA256(), doc.GetFileLength())
 		ex.filename = doc.GetFileName()
