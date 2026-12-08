@@ -49,6 +49,8 @@ To publish, tag the release commit with a SemVer tag such as `v0.1.1`, push the 
 
 ## Configuration
 
+Use the global `--profile` flag before the command to keep a separate WhatsApp account in a separate local store. For example, pair with `mcp-whatsapp --profile work pair`, configure the MCP command with `args: ["--profile", "work"]`, or use `mcp-whatsapp --profile work digest --chat <jid>`. Named profiles live under `profiles/p-<name>` within the base store and each has its own session, lock, database, media, and exports. The unflagged install uses its existing store.
+
 | Variable | Default | Purpose |
 |---|---|---|
 | `MCP_WHATSAPP_STORE_DIR` | `$XDG_DATA_HOME/mcp-whatsapp/store` | Where the SQLite DBs, session keys and downloaded media live |
