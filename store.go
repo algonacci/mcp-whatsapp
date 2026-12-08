@@ -773,26 +773,24 @@ func (s *Store) GetSenderName(ctx context.Context, senderJID string) string {
 func scanMsgRows(rows *sql.Rows) ([]*MsgRow, error) {
 	var out []*MsgRow
 	for rows.Next() {
-		var m MsgRow
-		var isFromMe, edited, forwarded, deleted int
-		err := rows.Scan(&m.ID, &m.ChatJID, &m.Sender, &m.Content, &m.Timestamp, &isFromMe,
-			&m.MessageType, &m.MediaType, &m.Filename, &m.URL, &m.DirectPath,
-			&m.MediaKey, &m.FileSHA256, &m.FileEncSHA, &m.FileLength,
-			&m.Caption, &edited, &m.EditTS, &forwarded, &deleted, &m.QuotedID, &m.QuotedText,
-			&m.SenderName, &m.Transcript)
+		m, err := scanMessage(rows)
 		if err != nil {
 			return nil, err
 		}
-		m.IsFromMe = isFromMe == 1
-		m.Edited = edited == 1
-		m.Forwarded = forwarded == 1
-		m.Deleted = deleted == 1
-		out = append(out, &m)
+		out = append(out, m)
 	}
 	return out, rows.Err()
 }
 
 func scanMsgRow(row *sql.Row) (*MsgRow, error) {
+	m, err := scanMessage(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return m, err
+}
+
+func scanMessage(row interface{ Scan(...any) error }) (*MsgRow, error) {
 	var m MsgRow
 	var isFromMe, edited, forwarded, deleted int
 	err := row.Scan(&m.ID, &m.ChatJID, &m.Sender, &m.Content, &m.Timestamp, &isFromMe,
@@ -800,9 +798,6 @@ func scanMsgRow(row *sql.Row) (*MsgRow, error) {
 		&m.MediaKey, &m.FileSHA256, &m.FileEncSHA, &m.FileLength,
 		&m.Caption, &edited, &m.EditTS, &forwarded, &deleted, &m.QuotedID, &m.QuotedText,
 		&m.SenderName, &m.Transcript)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, err
 	}
