@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -238,7 +241,18 @@ func (h *Handler) notifyWebhook(row *MsgRow) {
 	if err != nil {
 		return
 	}
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Post(h.cfg.WebhookURL, "application/json", bytes.NewReader(payload))
+	req, err := http.NewRequest(http.MethodPost, h.cfg.WebhookURL, bytes.NewReader(payload))
+	if err != nil {
+		h.log.Debugf("webhook: %v", err)
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if h.cfg.WebhookSecret != "" {
+		mac := hmac.New(sha256.New, []byte(h.cfg.WebhookSecret))
+		mac.Write(payload)
+		req.Header.Set("X-Webhook-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
 	if err != nil {
 		h.log.Debugf("webhook: %v", err)
 		return

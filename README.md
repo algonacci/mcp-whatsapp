@@ -46,7 +46,8 @@ Register in an MCP client:
 | `MCP_WHATSAPP_AUTO_MEDIA` | unset | `1` downloads attachments to the media dir as messages arrive |
 | `MCP_WHATSAPP_QUIET` | on | Message text is kept out of logs; `0` prints a preview of each stored message to stderr |
 | `MCP_WHATSAPP_DEBUG` | unset | `1` enables verbose whatsmeow protocol logging for the server (not for `pair`); debug logs can contain phone numbers and protocol payloads |
-| `MCP_WHATSAPP_WEBHOOK_URL` | unset | POSTs every stored message as JSON to this URL |
+| `MCP_WHATSAPP_WEBHOOK_URL` | unset | POSTs each new stored message as JSON to this URL |
+| `MCP_WHATSAPP_WEBHOOK_SECRET` | unset | Adds an HMAC-SHA256 signature over the raw webhook body |
 | `MCP_WHATSAPP_TRANSCRIBE_URL` | Groq when a key is set | OpenAI-compatible endpoint shared by automatic transcription and `transcribe_audio` |
 | `MCP_WHATSAPP_TRANSCRIBE_KEY` | unset | Bearer token for the endpoint. Setting it enables automatic transcription of incoming voice notes |
 | `MCP_WHATSAPP_TRANSCRIBE_MODEL` | `whisper-large-v3` | Model name sent to the endpoint |
@@ -56,6 +57,10 @@ Register in an MCP client:
 Set `MCP_WHATSAPP_TRANSCRIBE_KEY` on the server process to enable background transcription with Groq `whisper-large-v3`. Give each process that can become leader the same configuration. The leader sends newly received WhatsApp voice-note audio from chats permitted by `MCP_WHATSAPP_CHAT_ALLOWLIST` to the transcription endpoint, including when `MCP_WHATSAPP_AUTO_MEDIA` is off. The result is stored in SQLite and returned as `transcript` in `list_messages` and `get_message_context`.
 
 With an empty key, the MCP server runs normally with automatic transcription disabled. A keyless compatible endpoint can still be configured for manual `transcribe_audio` calls via `MCP_WHATSAPP_TRANSCRIBE_URL`. If the automatic queue fills or transcription fails, the original voice note stays available for manual transcription.
+
+## Webhook signature
+
+When `MCP_WHATSAPP_WEBHOOK_SECRET` is set, the `X-Webhook-Signature` header has the format `sha256=<hex digest>`. Verify it with HMAC-SHA256 using the shared secret and the raw HTTP request body, before parsing the JSON. Compare digests in constant time. With an empty secret, delivery uses the same JSON payload without the signature header.
 
 ## Offline digest server
 
