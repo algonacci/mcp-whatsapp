@@ -60,6 +60,7 @@ Use the global `--profile` flag before the command to keep a separate WhatsApp a
 | `MCP_WHATSAPP_ALLOWLIST` | empty | Comma-separated recipients allowed for sending, e.g. `62812xxx,1203xx@g.us`; empty = allow all |
 | `MCP_WHATSAPP_CHAT_ALLOWLIST` | empty | Comma-separated chats visible to read tools; empty = all chats readable |
 | `MCP_WHATSAPP_MAX_SENDS_PER_MINUTE` | `20` | Rolling-minute cap on outgoing actions (anti-ban guardrail); negative disables |
+| `MCP_WHATSAPP_ENABLE_ADVANCED` | unset | Enables advanced network tools in writable mode. Their targets must be explicitly listed in both WhatsApp allowlists. |
 | `MCP_WHATSAPP_AUTO_MEDIA` | unset | `1` downloads attachments to the media dir as messages arrive |
 | `MCP_WHATSAPP_QUIET` | on | Message text is kept out of logs; `0` prints a preview of each stored message to stderr |
 | `MCP_WHATSAPP_DEBUG` | unset | `1` enables verbose whatsmeow protocol logging for the server (not for `pair`); debug logs can contain phone numbers and protocol payloads |
@@ -106,6 +107,7 @@ Use it for agent jobs that process untrusted message content — summarization/d
 
 - `search_contacts`: search by name or phone number. The server imports named contacts from the local WhatsApp session store on connect, and the read-side chat allowlist scopes the results.
 - `list_messages`: filter by chat, sender, date range or full-text query (FTS5), with optional surrounding context; every message carries resolved `sender_name`
+- `backfill_history`: explicitly request 1–50 older messages for a stored chat. One pending request and one attempt per minute per store. Results appear locally when WhatsApp returns a matching response.
 - `export_history`: export stored messages in chronological order to a private JSON file under `<store>/exports`. Pass `chat_jid` for one chat or omit it for all visible chats. Returns `file_path` and `message_count`. Includes message text, media metadata and reply IDs, and excludes deleted messages and attachment contents.
 - `list_chats`: list chats with metadata and last message
 - `get_chat`: chat metadata by JID

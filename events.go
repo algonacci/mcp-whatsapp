@@ -291,6 +291,10 @@ func (h *Handler) handleHistorySync(evt *events.HistorySync) {
 	if evt.Data == nil {
 		return
 	}
+	grant, requested := h.historyGrant(ctx, evt)
+	if requested && grant.count == 0 {
+		return
+	}
 	stored := 0
 	for _, conv := range evt.Data.GetConversations() {
 		convID := conv.GetID()
@@ -303,9 +307,18 @@ func (h *Handler) handleHistorySync(evt *events.HistorySync) {
 			continue
 		}
 		chatJID := jid.String()
-		name := h.chatName(ctx, jid, conv.GetName(), conv.GetDisplayName(), "", "")
+		if requested && chatJID != grant.chat {
+			continue
+		}
+		name := ""
+		if !requested {
+			name = h.chatName(ctx, jid, conv.GetName(), conv.GetDisplayName(), "", "")
+		}
 
 		for _, hmsg := range conv.GetMessages() {
+			if requested && stored >= grant.count {
+				break
+			}
 			wmi := hmsg.GetMessage()
 			if wmi == nil || wmi.GetMessage() == nil {
 				continue
@@ -315,6 +328,9 @@ func (h *Handler) handleHistorySync(evt *events.HistorySync) {
 				continue
 			}
 			key := wmi.GetKey()
+			if requested && (ts >= grant.before || (key.GetRemoteJID() != "" && key.GetRemoteJID() != chatJID)) {
+				continue
+			}
 			msgID := key.GetID()
 			if msgID == "" {
 				continue
@@ -358,9 +374,12 @@ func (h *Handler) handleHistorySync(evt *events.HistorySync) {
 				QuotedID:    ex.quotedID,
 				QuotedText:  ex.quotedText,
 			}
-			if err := h.store.StoreMessage(ctx, row); err == nil {
+			if err := h.store.storeMessage(ctx, row, !requested); err == nil {
 				stored++
 			}
+		}
+		if requested {
+			continue
 		}
 		// Refresh the chat's latest activity from its newest message.
 		var lastTS int64

@@ -212,6 +212,7 @@ func (offlineNet) GetGroupInfo(context.Context, types.JID) (*types.GroupInfo, er
 // --- wire format ---
 
 type rpcRequest struct {
+	Advanced  *advancedRequest  `json:"advanced,omitempty"`
 	ID        string            `json:"id"`
 	Op        string            `json:"op"`
 	To        types.JID         `json:"to,omitempty"`
@@ -232,6 +233,7 @@ type uploadWire struct {
 }
 
 type rpcResponse struct {
+	Advanced  map[string]any          `json:"advanced,omitempty"`
 	Error     string                  `json:"error,omitempty"`
 	Connected bool                    `json:"connected,omitempty"`
 	Send      *whatsmeow.SendResponse `json:"send,omitempty"`
@@ -319,6 +321,15 @@ func (s *rpcServer) exec(req rpcRequest) rpcResponse {
 	fail := func(err error) rpcResponse { return rpcResponse{Error: err.Error()} }
 
 	switch req.Op {
+	case "advanced":
+		if req.Advanced == nil {
+			return fail(fmt.Errorf("missing advanced request"))
+		}
+		result, err := h.executeAdvanced(ctx, *req.Advanced)
+		if err != nil {
+			return fail(err)
+		}
+		return rpcResponse{Advanced: result}
 	case "connected":
 		return rpcResponse{Connected: n.IsConnected()}
 	case "send":
