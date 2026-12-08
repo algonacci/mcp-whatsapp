@@ -371,7 +371,7 @@ func (s *rpcServer) exec(req rpcRequest) rpcResponse {
 			return rpcResponse{Error: "leader: chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST"}
 		}
 		msg, err := h.store.GetMediaInfo(ctx, req.Download.ChatJID, req.Download.MsgID)
-		if err != nil || msg == nil {
+		if err != nil || msg == nil || msg.Deleted {
 			return rpcResponse{Error: "download: message not found in the leader's store"}
 		}
 		d, err := buildDownloader(msg)

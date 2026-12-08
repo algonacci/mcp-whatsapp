@@ -132,6 +132,9 @@ func (h *Handler) handleMessage(evt *events.Message, queue *voiceTranscriptionQu
 	}
 	chatJID := info.Chat.String()
 	now := info.Timestamp.Unix()
+	if purged, err := h.store.chatMessagePurged(ctx, chatJID, now); err != nil || purged {
+		return
+	}
 
 	// Status broadcasts and newsletters are not personal chats.
 	if info.Chat.Server == types.BroadcastServer || info.Chat.Server == types.NewsletterServer {
@@ -217,6 +220,9 @@ func (h *Handler) handleMessage(evt *events.Message, queue *voiceTranscriptionQu
 	}
 	if err := h.store.StoreMessage(ctx, row); err != nil {
 		h.log.Warnf("failed to store message %s in %s: %v", info.ID, chatJID, err)
+		return
+	}
+	if purged, err := h.store.chatMessagePurged(ctx, chatJID, now); err != nil || purged {
 		return
 	}
 	if poll := pollCreation(msg); poll != nil && !h.chatBlocked(chatJID) {
@@ -335,6 +341,9 @@ func (h *Handler) handleHistorySync(evt *events.HistorySync) {
 			}
 			ts := int64(wmi.GetMessageTimestamp())
 			if ts == 0 {
+				continue
+			}
+			if purged, err := h.store.chatMessagePurged(ctx, chatJID, ts); err != nil || purged {
 				continue
 			}
 			key := wmi.GetKey()

@@ -194,7 +194,7 @@ func (s *Store) migrate() error {
 		BEGIN
 			DELETE FROM message_transcripts WHERE chat_jid = NEW.chat_jid AND message_id = NEW.id;
 		END;
-	` + unreadSchema + advancedSchema + backfillSchema + pollSchema + groupSchema + approvalSchema)
+	` + unreadSchema + advancedSchema + backfillSchema + pollSchema + groupSchema + approvalSchema + chatPrivacySchema)
 	if err != nil {
 		return err
 	}
@@ -216,11 +216,12 @@ func (s *Store) Close() error { return s.db.Close() }
 // UpsertChat records the chat and its most recent activity.
 func (s *Store) UpsertChat(ctx context.Context, jid, name string, ts int64) error {
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)
+		INSERT INTO chats (jid, name, last_message_time) SELECT ?, ?, ?
+		WHERE NOT EXISTS (SELECT 1 FROM chat_purges WHERE chat_jid=? AND cutoff>=?)
 		ON CONFLICT(jid) DO UPDATE SET
 			name = CASE WHEN excluded.name != '' THEN excluded.name ELSE chats.name END,
 			last_message_time = MAX(chats.last_message_time, excluded.last_message_time)
-	`, jid, name, ts)
+	`, jid, name, ts, jid, ts)
 	return err
 }
 

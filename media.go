@@ -308,7 +308,7 @@ func (h *Handler) downloadMedia(ctx context.Context, chatJID, msgID string) (str
 	if err != nil {
 		return "", "", "", fmt.Errorf("failed to look up message: %v", err)
 	}
-	if msg == nil {
+	if msg == nil || msg.Deleted {
 		return "", "", "", fmt.Errorf("message not found")
 	}
 	if msg.MediaType == "" {
@@ -350,10 +350,15 @@ func (h *Handler) downloadMedia(ctx context.Context, chatJID, msgID string) (str
 	if closeErr != nil {
 		return "", "", "", fmt.Errorf("failed to close media file: %v", closeErr)
 	}
-	if err := os.Rename(tmp.Name(), localPath); err != nil {
-		if _, statErr := os.Stat(localPath); statErr != nil {
-			return "", "", "", fmt.Errorf("failed to publish media file: %v", err)
+	if err := h.store.publishChatMedia(ctx, chatJID, msgID, func() error {
+		if err := os.Rename(tmp.Name(), localPath); err != nil {
+			if _, statErr := os.Stat(localPath); statErr != nil {
+				return err
+			}
 		}
+		return nil
+	}); err != nil {
+		return "", "", "", fmt.Errorf("failed to publish media file: %v", err)
 	}
 	return localPath, msg.MediaType, name, nil
 }

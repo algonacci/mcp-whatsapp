@@ -128,6 +128,8 @@ Use it for agent jobs that process untrusted message content — summarization/d
 - `download_media`: download a message's media and return the local path
 - `edit_message`: edit a sent text message
 - `delete_message`: revoke a message (own always; others' when admin)
+- `block_contact`: block one explicitly permitted WhatsApp contact in advanced mode using the shared admin rate limit and host confirmation.
+- `delete_local_chat`: with host confirmation, purge one visible chat from the selected local profile, including its messages, transcripts and attachment cache. Previously exported copies are separate. The action does not send a WhatsApp deletion.
 - `transcribe_audio`: download a voice note and transcribe it via the configured API
 
 ## Several MCP clients, one connection
