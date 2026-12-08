@@ -239,7 +239,6 @@ type rpcResponse struct {
 	Send      *whatsmeow.SendResponse `json:"send,omitempty"`
 	Upload    *uploadWire             `json:"upload,omitempty"`
 	Data      []byte                  `json:"data,omitempty"`
-	Group     *types.GroupInfo        `json:"group,omitempty"`
 }
 
 // --- leader side ---
@@ -392,15 +391,6 @@ func (s *rpcServer) exec(req rpcRequest) rpcResponse {
 			return rpcResponse{Error: "leader: chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST"}
 		}
 		return fail2(n.MarkRead(ctx, req.IDs, req.Time, req.Chat, req.Sender))
-	case "groupinfo":
-		if !h.cfg.chatAllowed(req.To.String()) {
-			return rpcResponse{Error: "leader: chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST"}
-		}
-		g, err := n.GetGroupInfo(ctx, req.To)
-		if err != nil {
-			return fail(err)
-		}
-		return rpcResponse{Group: g}
 	}
 	return rpcResponse{Error: "unknown op " + req.Op}
 }
@@ -424,7 +414,7 @@ func newRequestID() string {
 
 // idempotentOps may be retried even if a leader died mid-request; anything
 // that acts on WhatsApp is not, since a new leader cannot know it already ran.
-var idempotentOps = map[string]bool{"connected": true, "groupinfo": true, "download": true}
+var idempotentOps = map[string]bool{"connected": true, "download": true}
 
 // call sends one request. Retries reuse the ID, which the leader deduplicates.
 func (r *remoteNet) call(ctx context.Context, req rpcRequest, timeout time.Duration) (rpcResponse, error) {
@@ -525,12 +515,8 @@ func (r *remoteNet) MarkRead(ctx context.Context, ids []types.MessageID, timesta
 	return err
 }
 
-func (r *remoteNet) GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
-	resp, err := r.call(ctx, rpcRequest{Op: "groupinfo", To: jid}, time.Minute)
-	if err != nil || resp.Group == nil {
-		return nil, orMissing(err, "group info")
-	}
-	return resp.Group, nil
+func (r *remoteNet) GetGroupInfo(context.Context, types.JID) (*types.GroupInfo, error) {
+	return nil, fmt.Errorf("group refresh must run as an authorized advanced operation on the leader")
 }
 
 func orMissing(err error, what string) error {

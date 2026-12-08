@@ -14,11 +14,14 @@ CREATE INDEX IF NOT EXISTS advanced_quota_window ON advanced_quota(bucket,starte
 `
 
 type advancedRequest struct {
-	Action   string    `json:"action"`
-	Chat     types.JID `json:"chat"`
-	Count    int       `json:"count,omitempty"`
-	Question string    `json:"question,omitempty"`
-	Options  []string  `json:"options,omitempty"`
+	Action       string      `json:"action"`
+	Chat         types.JID   `json:"chat"`
+	Count        int         `json:"count,omitempty"`
+	Question     string      `json:"question,omitempty"`
+	Options      []string    `json:"options,omitempty"`
+	Text         string      `json:"text,omitempty"`
+	Participants []types.JID `json:"participants,omitempty"`
+	Grant        string      `json:"grant,omitempty"`
 }
 
 func (c Config) authorizeAdvanced(chat types.JID) error {
@@ -48,6 +51,8 @@ func (h *Handler) requestAdvanced(ctx context.Context, req advancedRequest) (map
 }
 
 func (h *Handler) executeAdvanced(ctx context.Context, req advancedRequest) (map[string]any, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	if err := h.cfg.authorizeAdvanced(req.Chat); err != nil {
 		return nil, err
 	}
@@ -59,6 +64,10 @@ func (h *Handler) executeAdvanced(ctx context.Context, req advancedRequest) (map
 		return h.requestHistory(ctx, req.Chat.ToNonAD(), req.Count)
 	case "poll":
 		return h.sendPoll(ctx, req)
+	case "refresh_group":
+		return h.refreshGroup(ctx, req.Chat.ToNonAD())
+	case "rename", "topic", "leave", "add", "remove":
+		return h.executeGroupAdmin(ctx, req)
 	default:
 		return nil, fmt.Errorf("unknown advanced operation")
 	}
