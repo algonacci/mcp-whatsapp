@@ -87,7 +87,7 @@ Use it for agent jobs that process untrusted message content — summarization/d
 
 ## Tools
 
-- `search_contacts`: search contacts by name or phone number
+- `search_contacts`: search by name or phone number. The server imports named contacts from the local WhatsApp session store on connect, and the read-side chat allowlist scopes the results.
 - `list_messages`: filter by chat, sender, date range or full-text query (FTS5), with optional surrounding context; every message carries resolved `sender_name`
 - `list_chats`: list chats with metadata and last message
 - `get_chat`: chat metadata by JID

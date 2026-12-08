@@ -319,7 +319,7 @@ func (h *Handler) toolSearchContacts(ctx context.Context, req *mcp.CallToolReque
 	if in.Query == "" {
 		return fail("query is required")
 	}
-	contacts, err := h.store.SearchContacts(ctx, in.Query)
+	contacts, err := h.store.SearchContacts(ctx, in.Query, h.cfg.ChatAllowlist)
 	if err != nil {
 		return fail("database error: %v", err)
 	}
@@ -421,7 +421,7 @@ func (h *Handler) toolGetDirectChat(ctx context.Context, req *mcp.CallToolReques
 	if in.SenderPhoneNumber == "" {
 		return fail("sender_phone_number is required")
 	}
-	chats, err := h.store.SearchContacts(ctx, in.SenderPhoneNumber)
+	chats, err := h.store.SearchContacts(ctx, in.SenderPhoneNumber, h.cfg.ChatAllowlist)
 	if err != nil {
 		return fail("database error: %v", err)
 	}
@@ -432,7 +432,11 @@ func (h *Handler) toolGetDirectChat(ctx context.Context, req *mcp.CallToolReques
 			return ok(chat)
 		}
 	}
-	chat, err := h.store.GetChat(ctx, in.SenderPhoneNumber+"@s.whatsapp.net", true)
+	chatJID := in.SenderPhoneNumber + "@s.whatsapp.net"
+	if h.chatBlocked(chatJID) {
+		return fail("chat not allowed by MCP_WHATSAPP_CHAT_ALLOWLIST")
+	}
+	chat, err := h.store.GetChat(ctx, chatJID, true)
 	if err != nil {
 		return fail("database error: %v", err)
 	}

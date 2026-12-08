@@ -99,6 +99,9 @@ func (h *Handler) Register(ctx context.Context) func() {
 			}
 		case *events.Connected:
 			h.log.Infof("connected to WhatsApp")
+			if err := h.syncContacts(ctx, client.Store); err != nil {
+				h.log.Warnf("contact sync: %v", err)
+			}
 		case *events.LoggedOut:
 			h.log.Warnf("logged out: run `mcp-whatsapp pair` to link the device again")
 		}
@@ -549,10 +552,8 @@ func (h *Handler) senderName(ctx context.Context, senderJID, pushName string) st
 	}
 	if jid, err := types.ParseJID(senderJID); err == nil {
 		if contact, err := h.wa().Store.Contacts.GetContact(ctx, jid); err == nil {
-			for _, candidate := range []string{contact.FullName, contact.FirstName, contact.BusinessName, contact.PushName} {
-				if candidate != "" {
-					return candidate
-				}
+			if name := contactDisplayName(contact); name != "" {
+				return name
 			}
 		}
 	}
