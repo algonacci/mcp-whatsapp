@@ -15,6 +15,12 @@ builds:
       - arm64
     ldflags:
       - -s -w -X main.version={{ .Version }}
+    hooks:
+      post:
+        - cmd: 'go run ./cmd/mcpb -binary "{{ .Path }}" -version "{{ .Version }}"'
+          env:
+            - GOOS=
+            - GOARCH=
 
 archives:
   - formats: [tar.gz]
@@ -24,3 +30,9 @@ archives:
 
 checksum:
   name_template: checksums.txt
+  extra_files:
+    - glob: dist/*.mcpb
+
+release:
+  extra_files:
+    - glob: dist/*.mcpb

@@ -38,6 +38,8 @@ Register in an MCP client:
 
 GitHub release archives cover Linux, macOS, and Windows on amd64 and arm64. Each release includes `checksums.txt` for SHA-256 verification.
 
+Choose the `.mcpb` for your OS and architecture and open it with a compatible desktop client. It runs the bundled binary locally over stdio. Complete pairing on your device with the matching release binary before using the connected tools. [MCP Bundles](https://blog.modelcontextprotocol.io/posts/2025-11-20-adopting-mcpb/)
+
 Build and package a local snapshot with GoReleaser v2. The archives land in `dist/`. [GoReleaser quick start](https://goreleaser.com/getting-started/quick-start/)
 
 ```bash
