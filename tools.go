@@ -13,8 +13,10 @@ import (
 // RegisterTools registers all WhatsApp MCP tools.
 func (h *Handler) RegisterTools(server *mcp.Server) {
 	if h.cfg.Advanced && !h.cfg.ReadOnly {
+		mcp.AddTool(server, &mcp.Tool{Name: "send_poll", Description: "Send one poll to a chat explicitly permitted by both allowlists."}, h.toolSendPoll)
 		mcp.AddTool(server, &mcp.Tool{Name: "backfill_history", Description: "Request a bounded batch of older messages from WhatsApp for one explicitly allowed chat."}, h.toolBackfill)
 	}
+	mcp.AddTool(server, &mcp.Tool{Name: "get_poll_tally", Description: "Read locally observed aggregate votes for a stored poll."}, h.toolPollTally)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "search_contacts",
 		Description: "Search WhatsApp contacts by name or phone number.",

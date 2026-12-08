@@ -194,7 +194,7 @@ func (s *Store) migrate() error {
 		BEGIN
 			DELETE FROM message_transcripts WHERE chat_jid = NEW.chat_jid AND message_id = NEW.id;
 		END;
-	` + unreadSchema + advancedSchema + backfillSchema)
+	` + unreadSchema + advancedSchema + backfillSchema + pollSchema)
 	if err != nil {
 		return err
 	}

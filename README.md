@@ -119,6 +119,7 @@ Use it for agent jobs that process untrusted message content — summarization/d
 - `screenshot`: render a WhatsApp-style PNG snapshot — the chat list, or one chat's message thread (headless alternative to browser screenshots)
   The chat list shows locally tracked unread messages and mentions. Reading the snapshot sends no read receipts.
 - `send_message`: send text to a phone number or JID, optionally quoting (`reply_to`) and mentioning
+- `send_poll` and `get_poll_tally`: create one poll in an explicitly permitted chat and read aggregate locally observed votes. Sending requires advanced mode and allows at most three attempts per minute per store.
 - `send_file`: send image/video/audio/document with an optional caption and `reply_to` message ID from the destination chat
 - `send_audio_message`: send any audio as a playable voice note (Opus conversion via ffmpeg when needed), optionally quoting a message in the destination chat with `reply_to`
 - `react_message`: react to a message with an emoji (like a phone does)

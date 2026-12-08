@@ -191,6 +191,10 @@ func (h *Handler) handleMessage(evt *events.Message, queue *voiceTranscriptionQu
 		return
 	}
 
+	if update := msg.GetPollUpdateMessage(); update != nil {
+		h.observePollVote(ctx, evt, update)
+		return
+	}
 	ex := extractMessageData(msg)
 	if ex.content == "" && !ex.hasMedia && ex.msgType == "" {
 		// Keep unusual message types instead of silently dropping them.
@@ -240,6 +244,11 @@ func (h *Handler) handleMessage(evt *events.Message, queue *voiceTranscriptionQu
 	if err := h.store.StoreMessage(ctx, row); err != nil {
 		h.log.Warnf("failed to store message %s in %s: %v", info.ID, chatJID, err)
 		return
+	}
+	if poll := pollCreation(msg); poll != nil && !h.chatBlocked(chatJID) {
+		if err := h.store.recordPoll(ctx, chatJID, info.ID, poll); err != nil {
+			h.log.Warnf("store poll: %v", err)
+		}
 	}
 	if !info.IsFromMe && evt.SourceWebMsg == nil && ex.msgType != "reaction" && !h.chatBlocked(chatJID) {
 		if err := h.store.observeIncoming(ctx, chatJID, info.ID, h.mentionedSelf(ctx, ex.mentions)); err != nil {
@@ -516,8 +525,8 @@ func extractMessageData(msg *waE2E.Message) extracted {
 		ex.content = fmt.Sprintf("Reacted with %s", react.GetText())
 		ex.quotedID = react.GetKey().GetID()
 
-	case msg.GetPollCreationMessage() != nil:
-		poll := msg.GetPollCreationMessage()
+	case pollCreation(msg) != nil:
+		poll := pollCreation(msg)
 		ex.msgType = "poll"
 		var opts []string
 		for _, o := range poll.GetOptions() {
