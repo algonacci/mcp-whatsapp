@@ -320,8 +320,24 @@ func (h *Handler) downloadMedia(ctx context.Context, chatJID, msgID string) (str
 	if err != nil {
 		return "", "", "", fmt.Errorf("download failed: %v", err)
 	}
-	if err := os.WriteFile(localPath, data, 0600); err != nil {
+	// A concurrent reader must see either the complete attachment or no file.
+	tmp, err := os.CreateTemp(mediaDir, ".download-*")
+	if err != nil {
 		return "", "", "", fmt.Errorf("failed to write media file: %v", err)
+	}
+	defer os.Remove(tmp.Name())
+	_, writeErr := tmp.Write(data)
+	closeErr := tmp.Close()
+	if writeErr != nil {
+		return "", "", "", fmt.Errorf("failed to write media file: %v", writeErr)
+	}
+	if closeErr != nil {
+		return "", "", "", fmt.Errorf("failed to close media file: %v", closeErr)
+	}
+	if err := os.Rename(tmp.Name(), localPath); err != nil {
+		if _, statErr := os.Stat(localPath); statErr != nil {
+			return "", "", "", fmt.Errorf("failed to publish media file: %v", err)
+		}
 	}
 	return localPath, msg.MediaType, name, nil
 }

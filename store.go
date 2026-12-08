@@ -20,7 +20,7 @@ type Store struct {
 	db *sql.DB
 }
 
-const msgCols = `messages.id, messages.chat_jid, messages.sender, messages.content, messages.timestamp,
+const baseMsgCols = `messages.id, messages.chat_jid, messages.sender, messages.content, messages.timestamp,
 	messages.is_from_me, messages.message_type,
 	COALESCE(messages.media_type, ''), COALESCE(messages.filename, ''), COALESCE(messages.url, ''),
 	COALESCE(messages.direct_path, ''), messages.media_key, messages.file_sha256, messages.file_enc_sha256,
@@ -28,6 +28,12 @@ const msgCols = `messages.id, messages.chat_jid, messages.sender, messages.conte
 	messages.edit_timestamp, messages.forwarded, messages.deleted, COALESCE(messages.quoted_id, ''),
 	COALESCE(messages.quoted_text, ''),
 	COALESCE((SELECT name FROM contacts WHERE contacts.jid = messages.sender LIMIT 1), '') AS sender_name`
+
+const msgCols = baseMsgCols + `, ''`
+const msgColsWithTranscript = baseMsgCols + `, COALESCE((
+	SELECT transcript FROM message_transcripts
+	WHERE chat_jid = messages.chat_jid AND message_id = messages.id AND messages.deleted = 0
+), '')`
 
 // insertCols is the plain column list for INSERT (no expressions allowed there).
 const insertCols = `id, chat_jid, sender, content, timestamp, is_from_me, message_type,
@@ -59,6 +65,7 @@ type MsgRow struct {
 	QuotedID    string
 	QuotedText  string
 	SenderName  string
+	Transcript  string
 }
 
 // OutgoingMessage carries the data needed to store a message we send ourselves.
@@ -176,6 +183,17 @@ func (s *Store) migrate() error {
 		CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 			content, message_id UNINDEXED, chat_jid UNINDEXED
 		);
+		CREATE TABLE IF NOT EXISTS message_transcripts (
+			chat_jid TEXT NOT NULL,
+			message_id TEXT NOT NULL,
+			transcript TEXT NOT NULL,
+			PRIMARY KEY (chat_jid, message_id)
+		);
+		CREATE TRIGGER IF NOT EXISTS remove_transcript_on_message_delete
+		AFTER UPDATE OF deleted ON messages WHEN NEW.deleted = 1
+		BEGIN
+			DELETE FROM message_transcripts WHERE chat_jid = NEW.chat_jid AND message_id = NEW.id;
+		END;
 	`)
 	if err != nil {
 		return err
@@ -306,6 +324,25 @@ func (s *Store) MarkDeleted(ctx context.Context, chatJID, id string, forMe bool)
 		s.db.ExecContext(ctx, `DELETE FROM messages_fts WHERE message_id = ? AND chat_jid = ?`, id, chatJID)
 	}
 	return n > 0, nil
+}
+
+func (s *Store) needsTranscript(ctx context.Context, job voiceNoteJob) (bool, error) {
+	var needed bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM messages WHERE chat_jid = ? AND id = ?
+			AND deleted = 0 AND is_from_me = 0 AND media_type = 'audio'
+			AND NOT EXISTS (SELECT 1 FROM message_transcripts
+				WHERE chat_jid = messages.chat_jid AND message_id = messages.id)
+	)`, job.chat, job.id).Scan(&needed)
+	return needed, err
+}
+
+func (s *Store) storeTranscript(ctx context.Context, job voiceNoteJob, transcript string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO message_transcripts (chat_jid, message_id, transcript)
+		SELECT chat_jid, id, ? FROM messages WHERE chat_jid = ? AND id = ?
+			AND deleted = 0 AND is_from_me = 0 AND media_type = 'audio'
+		ON CONFLICT (chat_jid, message_id) DO NOTHING`, transcript, job.chat, job.id)
+	return err
 }
 
 // lastMessageJoin: the last message per chat via a rowid subquery instead of a
@@ -511,7 +548,7 @@ func (s *Store) ListMessages(ctx context.Context, after, before, sender, chatJID
 		if ftsQuery := sanitizeFTS(query); ftsQuery != "" {
 			// FTS5-backed content search. Placeholder order: MATCH arg first,
 			// then the regular filter args.
-			q := `SELECT ` + msgCols + ` FROM messages
+			q := `SELECT ` + msgColsWithTranscript + ` FROM messages
 				JOIN messages_fts f ON f.message_id = messages.id AND f.chat_jid = messages.chat_jid
 				WHERE messages_fts MATCH ?`
 			ftsArgs := []any{ftsQuery}
@@ -532,7 +569,7 @@ func (s *Store) ListMessages(ctx context.Context, after, before, sender, chatJID
 		args = append(args, likeContains(query))
 	}
 
-	q := `SELECT ` + msgCols + ` FROM messages`
+	q := `SELECT ` + msgColsWithTranscript + ` FROM messages`
 	if len(where) > 0 {
 		q += ` WHERE ` + strings.Join(where, " AND ")
 	}
@@ -682,7 +719,7 @@ func (s *Store) GetMessagesAround(ctx context.Context, chatJID string, ts int64,
 		order = `timestamp DESC`
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+msgCols+` FROM messages
+		SELECT `+msgColsWithTranscript+` FROM messages
 		WHERE chat_jid = ? AND `+cmp+`
 		ORDER BY `+order+` LIMIT ?`, chatJID, ts, limit)
 	if err != nil {
@@ -694,8 +731,12 @@ func (s *Store) GetMessagesAround(ctx context.Context, chatJID string, ts int64,
 
 // GetMessage fetches a single message.
 func (s *Store) GetMessage(ctx context.Context, chatJID, id string) (*MsgRow, error) {
+	return s.getMessage(ctx, chatJID, id, msgCols)
+}
+
+func (s *Store) getMessage(ctx context.Context, chatJID, id, cols string) (*MsgRow, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT `+msgCols+` FROM messages WHERE chat_jid = ? AND id = ?`, chatJID, id)
+		`SELECT `+cols+` FROM messages WHERE chat_jid = ? AND id = ?`, chatJID, id)
 	return scanMsgRow(row)
 }
 
@@ -738,7 +779,7 @@ func scanMsgRows(rows *sql.Rows) ([]*MsgRow, error) {
 			&m.MessageType, &m.MediaType, &m.Filename, &m.URL, &m.DirectPath,
 			&m.MediaKey, &m.FileSHA256, &m.FileEncSHA, &m.FileLength,
 			&m.Caption, &edited, &m.EditTS, &forwarded, &deleted, &m.QuotedID, &m.QuotedText,
-			&m.SenderName)
+			&m.SenderName, &m.Transcript)
 		if err != nil {
 			return nil, err
 		}
@@ -758,7 +799,7 @@ func scanMsgRow(row *sql.Row) (*MsgRow, error) {
 		&m.MessageType, &m.MediaType, &m.Filename, &m.URL, &m.DirectPath,
 		&m.MediaKey, &m.FileSHA256, &m.FileEncSHA, &m.FileLength,
 		&m.Caption, &edited, &m.EditTS, &forwarded, &deleted, &m.QuotedID, &m.QuotedText,
-		&m.SenderName)
+		&m.SenderName, &m.Transcript)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

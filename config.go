@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+const groqTranscribeURL = "https://api.groq.com/openai/v1/audio/transcriptions"
+
 // Config holds runtime configuration sourced from the environment.
 type Config struct {
 	StoreDir  string          // SQLite + media directory
@@ -34,7 +36,6 @@ type Config struct {
 	MaxSendsPerMinute int
 
 	// OpenAI-compatible transcription endpoint (optional).
-	// Example: https://api.groq.com/openai/v1/audio/transcriptions
 	TranscribeURL   string
 	TranscribeKey   string
 	TranscribeModel string
@@ -44,9 +45,12 @@ func LoadConfig() Config {
 	cfg := Config{
 		StoreDir:        env("MCP_WHATSAPP_STORE_DIR", defaultStoreDir()),
 		ReadOnly:        envIsTrue("MCP_WHATSAPP_READONLY"),
-		TranscribeURL:   os.Getenv("MCP_WHATSAPP_TRANSCRIBE_URL"),
-		TranscribeKey:   os.Getenv("MCP_WHATSAPP_TRANSCRIBE_KEY"),
+		TranscribeURL:   strings.TrimSpace(os.Getenv("MCP_WHATSAPP_TRANSCRIBE_URL")),
+		TranscribeKey:   strings.TrimSpace(os.Getenv("MCP_WHATSAPP_TRANSCRIBE_KEY")),
 		TranscribeModel: env("MCP_WHATSAPP_TRANSCRIBE_MODEL", "whisper-large-v3"),
+	}
+	if cfg.TranscribeURL == "" && cfg.TranscribeKey != "" {
+		cfg.TranscribeURL = groqTranscribeURL
 	}
 	cfg.Allowlist = parseAllowlist(os.Getenv("MCP_WHATSAPP_ALLOWLIST"))
 	cfg.ChatAllowlist = parseAllowlist(os.Getenv("MCP_WHATSAPP_CHAT_ALLOWLIST"))
