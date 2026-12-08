@@ -194,7 +194,7 @@ func (s *Store) migrate() error {
 		BEGIN
 			DELETE FROM message_transcripts WHERE chat_jid = NEW.chat_jid AND message_id = NEW.id;
 		END;
-	` + unreadSchema)
+	` + unreadSchema + advancedSchema + backfillSchema)
 	if err != nil {
 		return err
 	}
@@ -266,14 +266,17 @@ func (s *Store) syncContactNames(ctx context.Context, names map[string]string) e
 // sync. Reactions, polls, edits, captions, outgoing and forwarded messages are
 // all stored instead of being dropped.
 func (s *Store) StoreMessage(ctx context.Context, m *MsgRow) error {
+	return s.storeMessage(ctx, m, true)
+}
+
+func (s *Store) storeMessage(ctx context.Context, m *MsgRow, replace bool) error {
 	if m.Content == "" && m.Caption == "" && m.MediaType == "" &&
 		m.MessageType != "reaction" && m.MessageType != "poll" {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO messages (`+insertCols+`) VALUES
-		(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id, chat_jid) DO UPDATE SET
+	conflict := `ON CONFLICT(id, chat_jid) DO NOTHING`
+	if replace {
+		conflict = `ON CONFLICT(id, chat_jid) DO UPDATE SET
 			content = excluded.content,
 			message_type = excluded.message_type,
 			media_type = excluded.media_type,
@@ -289,13 +292,20 @@ func (s *Store) StoreMessage(ctx context.Context, m *MsgRow) error {
 			edit_timestamp = excluded.edit_timestamp,
 			forwarded = excluded.forwarded,
 			quoted_id = excluded.quoted_id,
-			quoted_text = excluded.quoted_text
-	`, m.ID, m.ChatJID, m.Sender, m.Content, m.Timestamp, boolInt(m.IsFromMe),
+			quoted_text = excluded.quoted_text`
+	}
+	result, err := s.db.ExecContext(ctx, `
+		INSERT INTO messages (`+insertCols+`) VALUES
+		(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`+conflict, m.ID, m.ChatJID, m.Sender, m.Content, m.Timestamp, boolInt(m.IsFromMe),
 		m.MessageType, m.MediaType, m.Filename, m.URL, m.DirectPath,
 		m.MediaKey, m.FileSHA256, m.FileEncSHA, m.FileLength,
 		m.Caption, boolInt(m.Edited), m.EditTS, boolInt(m.Forwarded), boolInt(m.Deleted),
 		m.QuotedID, m.QuotedText)
 	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
 		return err
 	}
 	// Keep the FTS index row for this message exact.

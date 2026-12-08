@@ -12,6 +12,7 @@ const groqTranscribeURL = "https://api.groq.com/openai/v1/audio/transcriptions"
 // Config holds runtime configuration sourced from the environment.
 type Config struct {
 	Profile   string
+	Advanced  bool
 	StoreDir  string          // SQLite + media directory
 	ReadOnly  bool            // hides send/edit/delete tools
 	Allowlist map[string]bool // recipient JID users allowed for sending; empty = allow all
@@ -57,6 +58,7 @@ func LoadConfig() Config {
 	cfg.Allowlist = parseAllowlist(os.Getenv("MCP_WHATSAPP_ALLOWLIST"))
 	cfg.ChatAllowlist = parseAllowlist(os.Getenv("MCP_WHATSAPP_CHAT_ALLOWLIST"))
 	cfg.AutoMedia = envIsTrue("MCP_WHATSAPP_AUTO_MEDIA")
+	cfg.Advanced = envIsTrue("MCP_WHATSAPP_ENABLE_ADVANCED")
 	cfg.Quiet = !envIsFalse("MCP_WHATSAPP_QUIET")
 	cfg.Debug = envIsTrue("MCP_WHATSAPP_DEBUG")
 	cfg.WebhookURL = os.Getenv("MCP_WHATSAPP_WEBHOOK_URL")
