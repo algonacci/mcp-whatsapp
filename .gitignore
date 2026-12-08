@@ -1,6 +1,7 @@
 # Compiled binary
 /mcp-whatsapp
 mcp-whatsapp.exe
+/dist/
 
 # Local WhatsApp data: session keys + message history + downloaded media
 /store/

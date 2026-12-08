@@ -8,7 +8,7 @@ A single Go binary that speaks both the WhatsApp multi-device protocol ([whatsme
 
 Prerequisites:
 
-- Go 1.24+ (build) — the build is CGO-free (pure-Go SQLite), so it works anywhere
+- Go 1.27.3+ for a CGO-free build with pure-Go SQLite
 - FFmpeg (optional) — only to convert non-Opus audio into playable voice notes
 
 Pair your device:
@@ -33,6 +33,19 @@ Register in an MCP client:
   }
 }
 ```
+
+## Release binaries
+
+GitHub release archives cover Linux, macOS, and Windows on amd64 and arm64. Each release includes `checksums.txt` for SHA-256 verification.
+
+Build and package a local snapshot with GoReleaser v2. The archives land in `dist/`. [GoReleaser quick start](https://goreleaser.com/getting-started/quick-start/)
+
+```bash
+goreleaser check
+goreleaser release --snapshot --clean
+```
+
+To publish, tag the release commit with a SemVer tag such as `v0.1.1`, push the tag, and run `goreleaser release --clean` from that tag with `GITHUB_TOKEN` set to a token that can create releases for this repository.
 
 ## Configuration
 
