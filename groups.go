@@ -22,6 +22,8 @@ type groupSnapshot struct {
 	Name         string
 	Topic        string
 	TopicID      string
+	Announce     bool
+	Ephemeral    bool
 	Participants []cachedParticipant
 }
 
@@ -75,7 +77,8 @@ func (h *Handler) toolGetGroupInfo(ctx context.Context, _ *mcp.CallToolRequest, 
 	for _, p := range g.Participants {
 		participants = append(participants, map[string]any{"jid": p.JID.String(), "name": h.store.GetSenderName(ctx, p.JID.String()), "is_admin": p.Admin, "is_super_admin": p.SuperAdmin})
 	}
-	return ok(map[string]any{"jid": jid.String(), "cached": true, "cached_at": isoTime(ts), "name": g.Name, "topic": g.Topic, "participants": participants})
+	return ok(map[string]any{"jid": jid.String(), "cached": true, "cached_at": isoTime(ts), "name": g.Name, "topic": g.Topic,
+		"announce": g.Announce, "ephemeral": g.Ephemeral, "participant_count": len(g.Participants), "participants": participants})
 }
 
 func (h *Handler) toolRefreshGroup(ctx context.Context, _ *mcp.CallToolRequest, in groupInfoIn) (*mcp.CallToolResult, any, error) {
@@ -104,7 +107,7 @@ func (h *Handler) refreshGroup(ctx context.Context, jid types.JID) (map[string]a
 	if info == nil || info.JID.ToNonAD() != jid {
 		return nil, fmt.Errorf("group metadata response did not match the requested group")
 	}
-	g := groupSnapshot{Name: info.Name, Topic: info.Topic, TopicID: info.TopicID, Participants: make([]cachedParticipant, 0, len(info.Participants))}
+	g := groupSnapshot{Name: info.Name, Topic: info.Topic, TopicID: info.TopicID, Announce: info.IsAnnounce, Ephemeral: info.IsEphemeral, Participants: make([]cachedParticipant, 0, len(info.Participants))}
 	for _, p := range info.Participants {
 		g.Participants = append(g.Participants, cachedParticipant{JID: p.JID.ToNonAD(), Phone: p.PhoneNumber.ToNonAD(), LID: p.LID.ToNonAD(), Admin: p.IsAdmin, SuperAdmin: p.IsSuperAdmin})
 	}
@@ -112,8 +115,20 @@ func (h *Handler) refreshGroup(ctx context.Context, jid types.JID) (map[string]a
 	if err != nil {
 		return nil, err
 	}
-	_, err = h.store.db.ExecContext(ctx, `INSERT INTO group_cache VALUES(?,?,?) ON CONFLICT(chat_jid) DO UPDATE SET group_json=excluded.group_json,fetched_at=excluded.fetched_at`, jid.String(), string(payload), time.Now().Unix())
-	return map[string]any{"status": "refreshed"}, err
+	tx, err := h.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO group_cache VALUES(?,?,?) ON CONFLICT(chat_jid) DO UPDATE SET group_json=excluded.group_json,fetched_at=excluded.fetched_at`, jid.String(), string(payload), time.Now().Unix()); err != nil {
+		return nil, err
+	}
+	if g.Name != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE chats SET name=? WHERE jid=?`, g.Name, jid.String()); err != nil {
+			return nil, err
+		}
+	}
+	return map[string]any{"status": "refreshed"}, tx.Commit()
 }
 
 type groupAdminIn struct {
