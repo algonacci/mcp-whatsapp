@@ -89,6 +89,7 @@ Use it for agent jobs that process untrusted message content — summarization/d
 
 - `search_contacts`: search by name or phone number. The server imports named contacts from the local WhatsApp session store on connect, and the read-side chat allowlist scopes the results.
 - `list_messages`: filter by chat, sender, date range or full-text query (FTS5), with optional surrounding context; every message carries resolved `sender_name`
+- `export_history`: export stored messages in chronological order to a private JSON file under `<store>/exports`. Pass `chat_jid` for one chat or omit it for all visible chats. Returns `file_path` and `message_count`. Includes message text, media metadata and reply IDs, and excludes deleted messages and attachment contents.
 - `list_chats`: list chats with metadata and last message
 - `get_chat`: chat metadata by JID
 - `get_direct_chat_by_contact`: find the non-group chat for a phone number

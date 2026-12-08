@@ -29,6 +29,11 @@ func (h *Handler) RegisterTools(server *mcp.Server) {
 	}, h.toolListChats)
 
 	mcp.AddTool(server, &mcp.Tool{
+		Name:        "export_history",
+		Description: "Export stored messages from one or all visible WhatsApp chats into a private local JSON file.",
+	}, h.toolExportHistory)
+
+	mcp.AddTool(server, &mcp.Tool{
 		Name:        "get_chat",
 		Description: "Get WhatsApp chat metadata by JID.",
 	}, h.toolGetChat)
